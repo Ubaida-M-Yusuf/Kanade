@@ -2767,15 +2767,18 @@ const runSearch = debounce(async () => {
   } catch (e) { toast(e.message, true); }
 }, 110);
 
-/** When a song was liked: the newest of its 👍 like, favourite, or the date of the file in the liked folders. */
+/** When a song was liked: the earliest of its 👍 like, favourite, or the date of the file in the liked folders. */
 function likedAt(v) {
-  let t = 0;
+  // the FIRST time the song was liked (a like, a favourite or the liked-folder file's date): favouriting an
+  // already-liked song later (e.g. many at once) must not move it, or a whole batch ties and sorts by name
+  let t = Infinity;
+  const at = (x) => { if (x > 0 && x < t) t = x; };
   for (const x of songVideos(v)) {
-    if (x.rating === 1) t = Math.max(t, x.rating_at || 0);
-    if (x.fav) t = Math.max(t, x.fav_at || 0);
-    const r = S.rec.get(x.id); if (r && r.la) t = Math.max(t, r.la);
+    if (x.rating === 1) at(x.rating_at || 0);
+    if (x.fav) at(x.fav_at || 0);
+    const r = S.rec.get(x.id); if (r && r.la) at(r.la);
   }
-  return t;
+  return t === Infinity ? 0 : t;
 }
 /** When a song was disliked (the newest dislike of any of its versions). */
 function dislikedAt(v) {
@@ -2825,7 +2828,22 @@ $("#q").addEventListener("keydown", (e) => {
   if (e.key === "Escape") { $("#q").value = ""; runSearch(); $("#q").blur(); }
   if ((e.key === "Enter" || e.key === "ArrowDown") && S.view !== "series") { e.preventDefault(); $("#q").blur(); if (S.flat.length) { ensureVisible(0); select(S.flat[0].id); } }
 });
-$("#typeSeg").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; S.filters.type = b.dataset.type; for (const x of $$("#typeSeg button")) x.classList.toggle("on", x === b); render(false); });
+$("#typeSeg").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  // keep the card at the top of the screen where it was, when it is still in the new list (else start at the top)
+  const scTop = scroller.getBoundingClientRect().top;
+  let anchor = null, rel = 0;
+  for (const c of canvas.querySelectorAll(".card")) {
+    const r = c.getBoundingClientRect();
+    if (r.bottom > scTop + 4 && (!anchor || r.top < rel + scTop)) { anchor = Number(c.dataset.id); rel = r.top - scTop; }
+  }
+  S.filters.type = b.dataset.type;
+  for (const x of $$("#typeSeg button")) x.classList.toggle("on", x === b);
+  render(false);
+  const idx = anchor != null ? S.flat.findIndex((v) => v.id === anchor) : -1;
+  const row = idx < 0 ? -1 : V.rows.findIndex((r) => r.type === "cards" && idx >= r.start && idx < r.start + r.items.length);
+  if (row >= 0) { scroller.scrollTop = Math.max(0, V.offsets[row] - rel); paint(); }
+});
 $("#yearSel").addEventListener("change", (e) => { S.filters.year = e.target.value; render(false); });
 
 $("#numSel").addEventListener("change", (e) => { S.filters.num = e.target.value; render(false); });
