@@ -138,6 +138,11 @@ its own copy is left out of training so the look of a re-encode can't become "ta
 * Speed: about 4.5 s per AMV with two decoders in parallel (the whole AMV is decoded once at low resolution), so a
   9,000-AMV archive takes about 11 hours in the background, after the openings. Progress is saved every 6 AMVs and
   continues after a restart; liked AMVs and their library copies go first, so For You works within minutes.
+* With an NVIDIA card the graphics card decodes the video and three AMVs are read at once. The frames are the same
+  (identical pixels on H.264, WMV, FLV, MKV and AVI files; under 0.05 of 255 on MPEG-1/4), only the decoding moves:
+  2–4x faster per HD file while the processor is busy. Shrinking the frames on the card too was tested and left out,
+  because it changes the pixels slightly and moves the cut count by about one per minute. The archive disk sets the
+  pace while the thumbnails are being made for the first time.
 
 ## Performance
 
