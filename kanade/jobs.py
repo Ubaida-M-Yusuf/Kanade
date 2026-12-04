@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import gc
 import logging
+import os
 import queue
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 
-from . import activity, catalog, db, matcher, media, scanner, search
+from . import activity, amv, catalog, db, matcher, media, scanner, search
 from .config import settings
 from .net import HostDown
 
@@ -115,7 +116,7 @@ class JobManager:
         from . import recommend
         if what == "setup":
             self.engine.request("setup")
-        elif recommend.taste_folders() or settings().get("taste_use_favorites", True):
+        elif recommend.taste_folders() or settings().get("amv_taste_folders") or settings().get("taste_use_favorites", True):
             self.engine.request(what)          # without the engine / models it reports what is missing, never downloads
 
     LEARN_AFTER = 5            # new likes/dislikes learnt together...
@@ -160,7 +161,7 @@ class JobManager:
                                  "The \"My list\" filter uses the last copy meanwhile.", "mal_list")
         threading.Thread(target=run, name="mal-list", daemon=True).start()
 
-    RETRY_JOBS = {"scan": "scan", "identify": "scan", "catalog": "sync_catalog", "titles": "fill_from_anilist",
+    RETRY_JOBS = {"scan": "scan", "identify": "scan", "amv": "scan", "catalog": "sync_catalog", "titles": "fill_from_anilist",
                   "genres": "fill_genres", "content": "fill_content", "relations": "fill_relations"}
 
     def retry(self, key: str) -> bool:
@@ -294,7 +295,7 @@ class JobManager:
                 minutes = int(settings().get("auto_rescan_minutes") or 0)
             except (TypeError, ValueError):
                 minutes = 0
-            if minutes <= 0 or not settings().get("archive_root"):
+            if minutes <= 0 or not (settings().get("archive_root") or any(amv.folders())):
                 continue
             last = (self.last_scan or {}).get("at", self._started)
             if time.time() - last >= minutes * 60 and self.idle():
@@ -358,21 +359,31 @@ class JobManager:
     def _job_scan(self, rematch_changed=True):
         p = self.pipeline
         root = settings().get("archive_root")
-        if not root:
+        amv_root, amv_liked = amv.folders()
+        if not root and not (amv_root or amv_liked):
             raise RuntimeError("No archive folder configured")
-        p.set(phase="Scanning archive", done=0, total=0, current=root)
-        stats = scanner.scan(root, lambda d, t, m: p.set(done=d, total=t, current=m),
-                             workers=int(settings().get("workers") or 4), stop_event=self._stop)
-        touched = stats.pop("touched", [])
-        self.last_scan = {**stats, "at": time.time()}
-        db.bump_library_version()
-        self.wake_thumbs()  # thumbnails don't need identification: start them right away
-        # The catalogue copy is only needed to identify new files: with nothing new, stay offline.
-        if touched or catalog.catalog_size() == 0 or db.q1("SELECT 1 FROM video WHERE status='pending' AND missing=0 LIMIT 1"):
-            self._ensure_catalog()
-        self._match(None)
-        if touched:
-            search.reindex(touched)
+        if root:
+            p.set(phase="Scanning archive", done=0, total=0, current=root)
+            stats = scanner.scan(root, lambda d, t, m: p.set(done=d, total=t, current=m),
+                                 workers=int(settings().get("workers") or 4), stop_event=self._stop)
+            touched = stats.pop("touched", [])
+            self.last_scan = {**stats, "at": time.time()}
+            db.bump_library_version()
+            self.wake_thumbs()  # thumbnails don't need identification: start them right away
+            # The catalogue copy is only needed to identify new files: with nothing new, stay offline.
+            if touched or catalog.catalog_size() == 0 or db.q1("SELECT 1 FROM video WHERE status='pending' AND missing=0 "
+                                                               "AND kind='theme' LIMIT 1"):
+                self._ensure_catalog()
+            self._match(None)
+            if touched:
+                search.reindex(touched)
+        # AMVs (after the openings: the anime an AMV uses are linked to the series identified above)
+        self._step("amv", "AMV library", "The AMV folders could not be read completely", self._job_amv_scan)
+        if not root:
+            self.last_scan = {"at": time.time(), "total": 0, "new": 0}
+            self.start_mal_list()
+            self.request_recs("analyze")
+            return
         self._covers()
         self._refresh_catalog_songs()
         if settings().get("use_anilist"):
@@ -388,6 +399,23 @@ class JobManager:
         if settings().get("use_anilist"):
             self._step("relations", "Related series (AniList)", "Sequels / prequels of some series are still missing",
                        self._job_fill_relations)
+
+    def _job_amv_scan(self):
+        root, liked = amv.folders()
+        if not root and not liked:
+            if db.q1("SELECT 1 FROM video WHERE kind='amv' AND missing=0 LIMIT 1"):
+                amv.scan()                     # folders removed from Settings: their AMVs leave the library
+            return
+        p = self.pipeline
+        p.set(phase="Scanning AMVs", done=0, total=0, current=root or (liked[0] if liked else ""))
+        missing = [f for f in ([root] if root else []) + liked if not os.path.isdir(f)]
+        stats = amv.scan(lambda d, t, m: p.set(done=d, total=t, current=m),
+                         workers=int(settings().get("workers") or 4), stop_event=self._stop)
+        if stats.get("new"):
+            self.wake_thumbs()
+        log.info("AMV scan: %s", {k: v for k, v in stats.items() if k != "touched"})
+        if missing:
+            raise FileNotFoundError("folder not found: " + ", ".join(missing))
 
     def _job_sync_catalog(self):
         self._ensure_catalog(force=True)

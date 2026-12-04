@@ -99,6 +99,46 @@ Favourites and likes weigh 3× a liked-folder file: favourites are often newer t
 extra weight held-out favourites ranked at a median of 71 instead of 81. Liking some of the top picks makes the
 remaining top picks rise (tested: liking 10 of the top 30 moved all 20 others up; all stayed in the top 26).
 
+## AMVs
+
+The AMV library has its own For You (same tabs, likes, dislikes, history and song types), learned from the liked
+AMV folders, likes and favourites. An AMV is ranked on its song, how well it is edited, and its quality:
+
+| Part | What it is |
+|---|---|
+| Song | MERT and CLAP on 5 × 10 s windows (10–90 %) of the AMV's audio; song type from the AudioSet classifier |
+| Look | SigLIP 2 on 6 frames |
+| Editing | the whole AMV decoded at 64×36, 24 fps, against the song's onsets, beat grid and loudness: share of scene cuts on musical accents and on the beat (vs. chance), music strength at the cuts, visual change vs. onsets at lag 0 against other lags, motion following loudness, cut density following onset density, pace |
+| Description | amvnews categories, AMV type, the anime used (their genres, tags and content marks), year |
+| Quality | the amvnews community rating; for AMVs without one (liked files, unrated AMVs) an estimate from a ridge model trained on the rated archive (editing + sound + look) |
+
+The personal score is the same recipe as for openings (a weighted logistic model, liked vs. the unrated library,
+plus similarity to the closest liked AMVs, minus similarity to disliked ones) with the quality added as a prior.
+*Song & quality* uses the song and the editing measurements; *Everything* also the look and the description.
+
+**Liked files that are copies of library AMVs.** Liked folders often hold downloads of AMVs the archive also has. A
+liked file is the same AMV as a library one when both carry the same amvnews number, or when both the sound and
+the picture match (centred MERT cosine ≥ 0.80 and SigLIP ≥ 0.70; same-AMV pairs measure 0.997–1.0 for sound, while
+the 99.9th percentile of unrelated pairs is 0.58). The copy is shown once (the library one) and teaches through it;
+its own copy is left out of training so the look of a re-encode can't become "taste".
+
+**Measured** on a test library sample of 938 AMVs (308 liked files, 630 archive AMVs):
+
+* Liked files mostly come from a different source than the archive (video sites vs. amvnews), so a model can
+  learn the source instead of the taste: scored against other liked files, held-out liked files ranked at the
+  100th percentile, which says nothing. The honest test uses the 35 archive copies of liked files: each is hidden
+  (with its liked copy), the model is trained on the rest, and its rank among the unrated archive AMVs is taken.
+* Random ranking: 49th percentile. Song + style alone: 89th. The first design (everything weighted equally, no
+  quality): 80th. Song + style + light look and editing + quality prior (shipped): **95th percentile median, 51 %
+  of them in the top 5 %**. Removing the source difference by centring each source separately destroyed the
+  signal (1st percentile), so it is not used.
+* Quality estimate vs. the community ratings of AMVs it never saw: r = 0.35–0.50 (with sound and look); the
+  editing measurements alone: r = 0.15–0.23; the year alone: r = 0.32–0.35 (older archive AMVs are rated higher).
+* The settings page shows the same held-out check, recomputed on every ranking with the user's own likes.
+* Speed: about 4.5 s per AMV with two decoders in parallel (the whole AMV is decoded once at low resolution), so a
+  9,000-AMV archive takes about 11 hours in the background, after the openings. Progress is saved every 6 AMVs and
+  continues after a restart; liked AMVs and their library copies go first, so For You works within minutes.
+
 ## Performance
 
 * The engine is a separate Python environment in `%LOCALAPPDATA%\Kanade\engine` (PyTorch + transformers + model
@@ -123,6 +163,8 @@ remaining top picks rise (tested: liking 10 of the top 30 moved all 20 others up
 * `kanade/analyzer/kanade_analyzer.py`: the engine (reading, models, ranking run).
 * `kanade/analyzer/taste_model.py`: the taste model (songs, centring, liked-file matching, learning, scores).
 * `kanade/tastematch.py`: liked files → library candidates by name.
+* `kanade/analyzer/amv_engine.py`: AMV analysis (editing measurements) and the AMV ranking.
 * `kanade/recommend.py`: engine install, process supervision, reading results, importing engine thumbnails.
 * `features.db` tables: `feat` (vectors), `rec` (scores per video and song type), `taste_group`, `thumb_made`,
-  `meta` (progress, last ranking summary). `library.db`: `rating`, `favorite`, `taste_match`.
+  `meta` (progress, last ranking summary); for AMVs `amv_sync` (editing measurements), `rec_amv`, `taste_group_amv`,
+  `amv_twin`, `rec_history_amv`. `library.db`: `rating`, `favorite`, `taste_match`, `amv_meta`.

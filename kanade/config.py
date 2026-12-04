@@ -62,6 +62,11 @@ DEFAULTS = {
     "taste_folders": [],          # folders of liked videos for "For You" (read-only)
     "taste_use_favorites": True,  # favourites count as likes too
     "taste_group_names": {},      # user's own names for taste groups (key: the group's 3 most typical videos)
+    # AMVs (anime music videos): their own library, liked folders and For You (all read-only, like the archive)
+    "amv_root": "",               # folder of AMVs (any layout; an amvnews.ru archive's listing is used when present)
+    "amv_taste_folders": [],      # folders of AMVs you like (they may hold other videos: only AMV-like names count)
+    "amv_keywords": "amv, mad, mep, gmv, mmv, mmd, amvnews, bestamvsofalltime, bestmadsofalltime, akross, otomad, "
+                    "anime mv, anime mix, multi anime, multi-anime, 静止画mad, 合作",
 }
 
 

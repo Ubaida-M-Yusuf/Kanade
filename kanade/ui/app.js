@@ -32,13 +32,19 @@ const api = {
 };
 
 /* ------------------------------------------------------------------ state */
+function newFilters(genreMode = "any") {
+  return { type: "", year: "", series: "", num: "", fav: false, artist: "", genres: new Set(), genreMode,
+           formats: new Set(), seasons: new Set(), quality: new Set(), lyrics: false, original: false, mylist: new Set(),
+           content: { sug: "", exp: "", dark: "", nsfw: "" },
+           cats: new Set(), sections: new Set(), contests: new Set(), stars: new Set() };   // AMV library
+}
 const S = {
+  mode: "theme",                    // which library is shown: theme (openings & endings) | amv (AMVs)
+  other: {},                        // the other library's page state while it is not shown
   boot: null, settings: {}, videos: [], byId: new Map(), anime: [], animeById: new Map(), counts: {},
   view: "all", seriesId: null, history: [],
   q: "", searchIds: null, searchRank: null,
-  filters: { type: "", year: "", series: "", num: "", fav: false, artist: "", genres: new Set(), genreMode: "any",
-             formats: new Set(), seasons: new Set(), quality: new Set(), lyrics: false, original: false, mylist: new Set(),
-             content: { sug: "", exp: "", dark: "", nsfw: "" } },
+  filters: newFilters(),
   genreSearch: "", fTab: "type",
   genreIndex: new Map(),   // "Action" / "tag:Mecha" -> Set(anime ids)
   sort: "title", size: localStorage.getItem("kanade.size") || "m",
@@ -64,7 +70,7 @@ const fmtSize = (b) => b > 1e9 ? (b / 1e9).toFixed(2) + " GB" : (b / 1e6).toFixe
 const fmtFormat = (f) => ({ TV_SHORT: "TV Short", MOVIE: "Movie", SPECIAL: "Special", ONA: "ONA", OVA: "OVA", TV: "TV" }[f] || (f || "").replace(/_/g, " "));
 const fmtDate = (ts) => ts ? new Date(ts * 1000).toLocaleString() : "";
 /** One song = every version / resolution of one theme (same series, OP/ED, number and part). */
-const songKey = (v) => (v.anime_id != null ? `${v.anime_id}|${v.type}|${v.number}|${v.part || ""}` : "v" + v.id);
+const songKey = (v) => (v.kind !== "amv" && v.anime_id != null ? `${v.anime_id}|${v.type}|${v.number}|${v.part || ""}` : "v" + v.id);
 function resLabel(h) {
   if (!h) return "";
   if (h >= 2000) return "4K";
@@ -141,10 +147,8 @@ async function loadData(keepScroll = true) {
   try {
     const [vd, ad] = await Promise.all([api.get("/api/videos"), api.get("/api/anime")]);
     const cols = vd.cols;
-    S.videos = vd.rows.map((r) => { const o = {}; for (let i = 0; i < cols.length; i++) o[cols[i]] = r[i]; o._t = (o.title || "").toLowerCase(); return o; });
-    S.byId = new Map(S.videos.map((v) => [v.id, v]));
-    S.songs = new Map();
-    for (const v of S.videos) { const k = songKey(v); if (!S.songs.has(k)) S.songs.set(k, []); S.songs.get(k).push(v); }
+    const T = modeSlot("theme"), A = modeSlot("amv");
+    T.videos = vd.rows.map((r) => { const o = {}; for (let i = 0; i < cols.length; i++) o[cols[i]] = r[i]; o._t = (o.title || "").toLowerCase(); return o; });
     S.anime = ad.rows;
     S.genreIndex = new Map();
     for (const a of S.anime) {
@@ -154,7 +158,14 @@ async function loadData(keepScroll = true) {
       for (const t of a.tags) { const k = "tag:" + t; if (!S.genreIndex.has(k)) S.genreIndex.set(k, new Set()); S.genreIndex.get(k).add(a.id); }
     }
     S.animeById = new Map(S.anime.map((a) => [a.id, a]));
-    S.counts = vd.counts;
+    A.videos = (vd.amv_rows || []).map((r) => amvItem(vd.amv_cols, r)).filter((o) => o.twin == null);   // a liked copy of a library AMV shows once
+    for (const [slot, counts] of [[T, vd.counts], [A, amvCounts(A.videos)]]) {
+      slot.byId = new Map(slot.videos.map((v) => [v.id, v]));
+      slot.songs = new Map();
+      for (const v of slot.videos) { const k = songKey(v); if (!slot.songs.has(k)) slot.songs.set(k, []); slot.songs.get(k).push(v); }
+      counts.foryou = (slot.counts || {}).foryou || 0;
+      slot.counts = counts;
+    }
     S.counts.foryou = S.rec ? forYouCount() : 0;
     S.version = vd.version;
     S.mediaVersion = vd.media_version;
@@ -171,6 +182,114 @@ async function loadData(keepScroll = true) {
     if (!S.videos.length) render(false);   // show "can't reach" instead of an empty library
     else toast("Could not refresh library: " + S.loadError, true);
   } finally { S.loadingData = false; }
+}
+
+/* ---------------- the two libraries: openings & endings, and AMVs */
+const isAmv = () => S.mode === "amv";
+const MODE_KEYS = ["videos", "byId", "songs", "counts", "view", "seriesId", "history", "q", "searchIds", "searchRank", "filters",
+  "sort", "sel", "focus", "anchor", "flat", "fyTab", "rec", "recLatest", "recGroups", "recRankAt", "recHist", "recHistAt",
+  "recHistRows", "pendingRec", "recStatus", "recGroup", "fyMemo", "fyTabScroll", "ratedSinceLearn", "fTab"];
+function freshModeState(mode) {
+  return { videos: [], byId: new Map(), songs: new Map(), counts: {}, view: "all", seriesId: null, history: [], q: "",
+           searchIds: null, searchRank: null, filters: newFilters(), sort: "title", sel: new Set(), focus: null, anchor: null,
+           flat: [], fyTab: "rec", rec: new Map(), recLatest: null, recGroups: [], recRankAt: null, recHist: [], recHistAt: null,
+           recHistRows: null, pendingRec: null, recStatus: null, recGroup: -1, fyMemo: null, fyTabScroll: null,
+           ratedSinceLearn: 0, fTab: mode === "amv" ? "cats" : "type" };
+}
+/** The state of one library: S itself while it is shown, else its parked copy. */
+function modeSlot(mode) {
+  if (mode === S.mode) return S;
+  if (!S.other[mode]) S.other[mode] = freshModeState(mode);
+  return S.other[mode];
+}
+const parseList = (x) => { try { const a = JSON.parse(x || "[]"); return Array.isArray(a) ? a : []; } catch (e) { return []; } };
+const SECTION_LABEL = { main: "Main page", exam: "Exam section", contest: "Contest", mine: "Your folders", other: "Other" };
+function amvItem(cols, r) {
+  const o = { kind: "amv" };
+  for (let i = 0; i < cols.length; i++) o[cols[i]] = r[i];
+  o._aids = parseList(o.anime_ids); o._cats = parseList(o.cats); o._anime = parseList(o.anime);
+  o.anime_id = o._aids.length ? o._aids[0] : null;
+  const a = o.anime_id != null ? S.animeById.get(o.anime_id) : null;
+  o.has_cover = a && a.has_cover ? 1 : 0;
+  o.folder = o.year ? String(o.year) : "Year unknown";          // By Year groups AMVs by their year
+  o._t = (o.title || "").toLowerCase().replace(/^[^\p{L}\p{N}]+/u, "");   // "- Tokyo -" sorts under T
+  return o;
+}
+function amvCounts(vs) {
+  let favs = 0, mine = 0;
+  for (const v of vs) { if (v.fav) favs++; if (v.origin === "mine") mine++; }
+  return { total: vs.length, favs, mine };
+}
+/** Does a video belong to one of these anime? (an AMV uses many) */
+const hasAnime = (x, set) => (x.kind === "amv" ? x._aids.some((id) => set.has(id)) : set.has(x.anime_id));
+const STARS = [["4", "4.0 and up", (r) => r >= 4], ["35", "3.5 – 4.0", (r) => r >= 3.5 && r < 4], ["3", "3.0 – 3.5", (r) => r >= 3 && r < 3.5],
+               ["lo", "Below 3.0", (r) => r != null && r < 3], ["none", "Not rated", (r) => r == null]];
+const AMV_TYPES = [["", "All"], ["AMV", "AMV"], ["MAD", "MAD"], ["MEP", "MEP"], ["GMV", "GMV"], ["MMV", "MMV"], ["MMD", "MMD"]];
+
+/** Switch between the openings & endings library and the AMV library (each keeps its own page, filters and picks). */
+function setMode(mode) {
+  if (mode === S.mode) return;
+  if (S.ratedSinceLearn) { S.ratedSinceLearn = 0; api.post("/api/foryou/learn").catch(() => {}); }
+  if ($("#details").classList.contains("open")) closeDetails();
+  toggleFilterPanel(false);
+  const cur = { scroll: scroller.scrollTop };
+  for (const k of MODE_KEYS) cur[k] = S[k];
+  const next = modeSlot(mode);
+  S.other[S.mode] = cur;
+  delete S.other[mode];
+  for (const k of MODE_KEYS) S[k] = next[k];
+  S.mode = mode;
+  savePref("kanade.mode", mode);
+  applyModeChrome();
+  updateCounts();
+  fillFilterOptions();
+  loadRecs();
+  const view = S.view === "anime" || (isAmv() && ["series", "op", "ed", "review"].includes(S.view)) ? "all" : S.view;
+  setView(view, { noHistory: true, scroll: next.scroll || 0 });
+}
+/** Sidebar, search box and filter bar for the library being shown. */
+function applyModeChrome() {
+  const amv = isAmv();
+  document.body.classList.toggle("amv-mode", amv);
+  for (const b of $$("#modeSw button")) b.classList.toggle("on", b.dataset.mode === S.mode);
+  for (const a of $$("#nav [data-only]")) a.classList.toggle("hidden", a.dataset.only !== S.mode);
+  $("#brandSub").textContent = amv ? "AMV Library" : "OP & ED Library";
+  VIEWS.all.title = amv ? "All AMVs" : "All Videos";
+  $('#nav a[data-view="all"] span').textContent = VIEWS.all.title;
+  $("#q").placeholder = amv ? "Search AMVs, editors, songs, anime, contests…" : "Search titles, songs, artists, “bocchi op1”…";
+  $("#seriesFilter").placeholder = amv ? "Anime…" : "Series…";
+  $("#seriesFilter").title = amv ? "AMVs that use this anime" : "Filter by series";
+  $("#typeSeg").innerHTML = (amv ? AMV_TYPES : [["", "All"], ["OP", "OP"], ["ED", "ED"]]).map(([k, l]) => `<button data-type="${k}">${l}</button>`).join("");
+  $("#numSel").classList.toggle("hidden", amv);
+  $("#stackBtn").classList.toggle("hidden", amv);
+  $("#filterBtn").title = amv ? "Filter by category, section, contest, the anime's genres and tags, rating…" : "Filter by type, season, genre, tag, quality…";
+  const sel = $("#sortSel");
+  sel.querySelector('[value="number"]')?.classList.toggle("hidden", amv);
+  for (const [val, label] of [["community", "Community rating"], ["length", "Length"]]) {
+    const o = sel.querySelector(`[value="${val}"]`);
+    if (amv && !o) sel.querySelector('[value="added"]').insertAdjacentHTML("afterend", `<option value="${val}">${label}</option>`);
+    if (!amv && o) o.remove();
+  }
+  syncFilterControls();
+}
+/** Put the filter bar's controls in line with S.filters (after a library switch). */
+function syncFilterControls() {
+  const f = S.filters;
+  for (const x of $$("#typeSeg button")) x.classList.toggle("on", x.dataset.type === (f.type || ""));
+  $("#yearSel").value = f.year || "";
+  $("#numSel").value = f.num || "";
+  $("#seriesFilter").value = f.series || ""; $("#seriesFilter").classList.toggle("on", !!f.series);
+  $("#favOnly").classList.toggle("on", !!f.fav);
+  $("#q").value = S.q || "";
+  S.seriesTitles = null;
+}
+/** Show the AMVs that use one anime (from an AMV's details). */
+function filterAmvAnime(animeId) {
+  const a = S.animeById.get(animeId); if (!a) return;
+  S.filters.series = a.title;
+  $("#seriesFilter").value = a.title; $("#seriesFilter").classList.add("on");
+  if (!isGridView() || S.view === "foryou") setView("all"); else render(false);
+  toast(`AMVs with ${a.title}`);
 }
 
 /** For You's sidebar number: strong matches (85 %+), not every ranked video. */
@@ -250,6 +369,10 @@ function videoFacetFilter(items) {
   if (f.original) out = out.filter((v) => (v.version || 1) === 1);
   const cf = f.content || {};
   if (cf.nsfw) out = out.filter((v) => (cf.nsfw === "only") === !!v.nsfw);
+  if (f.cats.size) out = out.filter((v) => v._cats && v._cats.some((c) => f.cats.has(c)));
+  if (f.sections.size) out = out.filter((v) => f.sections.has(v.section || "other"));
+  if (f.contests.size) out = out.filter((v) => f.contests.has(v.contest || ""));
+  if (f.stars.size) { const tests = STARS.filter((q) => f.stars.has(q[0])).map((q) => q[2]); out = out.filter((v) => tests.some((t) => t(v.community))); }
   return out;
 }
 
@@ -257,7 +380,8 @@ function panelFilterCount() {
   const f = S.filters;
   const cf = f.content || {};
   return f.genres.size + f.formats.size + f.seasons.size + f.quality.size + (f.lyrics ? 1 : 0) + (f.original ? 1 : 0) +
-    (f.mylist ? f.mylist.size : 0) + ["sug", "exp", "dark", "nsfw"].filter((k) => cf[k]).length;
+    (f.mylist ? f.mylist.size : 0) + ["sug", "exp", "dark", "nsfw"].filter((k) => cf[k]).length +
+    f.cats.size + f.sections.size + f.contests.size + f.stars.size;
 }
 
 /** "Saori Hayami (as Yachiyo), ryo" -> ["Saori Hayami", "ryo"] */
@@ -285,6 +409,10 @@ document.addEventListener("click", (e) => {
 function activeFilterList() {
   const f = S.filters, out = [];
   if (f.artist) out.push({ g: "artist", k: f.artist, label: "Artist: " + f.artist });
+  for (const k of f.cats) out.push({ g: "cat", k, label: k });
+  for (const k of f.sections) out.push({ g: "section", k, label: SECTION_LABEL[k] || k });
+  for (const k of f.contests) out.push({ g: "contest", k, label: k });
+  for (const k of f.stars) out.push({ g: "stars", k, label: "Rated " + (STARS.find((q) => q[0] === k) || [0, k])[1] });
   for (const k of f.formats) out.push({ g: "format", k, label: fmtFormat(k) });
   for (const k of f.seasons) out.push({ g: "season", k, label: k });
   for (const k of (f.mylist || [])) out.push({ g: "mylist", k, label: "My list: " + ((MAL_STATUSES.find((x) => x[0] === k) || [0, k])[1]) });
@@ -312,13 +440,18 @@ function removeFilter(g, k) {
   else if (g === "original") f.original = false;
   else if (g === "content") f.content[k] = "";
   else if (g === "mylist") f.mylist.delete(k);
+  else if (g === "cat") f.cats.delete(k);
+  else if (g === "section") f.sections.delete(k);
+  else if (g === "contest") f.contests.delete(k);
+  else if (g === "stars") f.stars.delete(k);
 }
 
 const MAL_STATUSES = [["watching", "Watching"], ["completed", "Completed"], ["on_hold", "On hold"], ["dropped", "Dropped"],
                       ["plan_to_watch", "Plan to watch"], ["none", "Not on my list"]];
 function toggleFilter(g, k, on) {
   const f = S.filters;
-  const sets = { format: f.formats, season: f.seasons, genre: f.genres, quality: f.quality, mylist: f.mylist };
+  const sets = { format: f.formats, season: f.seasons, genre: f.genres, quality: f.quality, mylist: f.mylist,
+                 cat: f.cats, section: f.sections, contest: f.contests, stars: f.stars };
   if (sets[g]) { if (on) sets[g].add(k); else sets[g].delete(k); }
   else if (g === "lyrics") f.lyrics = on;
   else if (g === "original") f.original = on;
@@ -354,7 +487,11 @@ function filterChip(g, k, label, n, on, extra = "") {
 }
 
 function renderFilterPanel() {
-  const pop = $("#filterPop"), f = S.filters, tab = S.fTab || "type";
+  const pop = $("#filterPop"), f = S.filters;
+  const amv = isAmv();
+  let tab = S.fTab || (amv ? "cats" : "type");
+  if (amv && tab === "type") tab = "cats";
+  if (!amv && (tab === "cats" || tab === "section")) tab = "type";
   // counts: series for series-level facets, videos for video-level ones
   const fmtCount = new Map(), seasonCount = new Map();
   for (const a of S.anime) {
@@ -372,14 +509,40 @@ function renderFilterPanel() {
     more: f.quality.size + (f.lyrics ? 1 : 0) + (f.original ? 1 : 0),
     content: ["sug", "exp", "dark", "nsfw"].filter((k) => (f.content || {})[k]).length,
     mylist: f.mylist ? f.mylist.size : 0,
+    cats: f.cats.size, section: f.sections.size + f.contests.size,
   };
+  if (amv) nTabs.more = f.stars.size + f.quality.size;
   const tabBtn = (id, label) => `<button class="ftab${tab === id ? " on" : ""}" data-tab="${id}">${label}${nTabs[id] ? `<b>${nTabs[id]}</b>` : ""}</button>`;
   const modeSeg = `<div class="seg" title="How to combine several genres/tags">
       <button data-mode="any" class="${f.genreMode === "any" ? "on" : ""}">Any</button>
       <button data-mode="all" class="${f.genreMode === "all" ? "on" : ""}">All</button></div>`;
   const modeHint = `<div class="gpop-hint">${f.genreMode === "all" ? "Series with <b>every</b> selected genre &amp; tag" : "Series with <b>at least one</b> selected genre or tag"}</div>`;
   let body = "";
-  if (tab === "type") {
+  if (amv && (tab === "cats" || tab === "section" || tab === "more")) {
+    const cnt = (key) => { const m = new Map(); for (const v of S.videos) for (const k of key(v)) m.set(k, (m.get(k) || 0) + 1); return m; };
+    if (tab === "cats") {
+      const c = cnt((v) => v._cats || []);
+      const cats = [...c.keys()].sort((a, b) => c.get(b) - c.get(a));
+      body = `<div class="gsec">Category <small>· as listed on amvnews (an AMV can have several)</small></div>
+        <div class="ggrid g3">${cats.map((k) => filterChip("cat", k, esc(k), c.get(k), f.cats.has(k))).join("")}</div>
+        ${cats.length ? "" : `<div class="gpop-hint">No categories yet: they come from the amvnews listing in your AMV library folder.</div>`}`;
+    } else if (tab === "section") {
+      const sc = cnt((v) => [v.section || "other"]), cc = cnt((v) => (v.contest ? [v.contest] : []));
+      const secs = ["main", "exam", "contest", "mine", "other"].filter((k) => sc.get(k));
+      const contests = [...cc.keys()].sort(collator.compare);
+      body = `<div class="gsec">Section <small>· where the AMV is listed</small></div>
+        <div class="ggrid g3">${secs.map((k) => filterChip("section", k, esc(SECTION_LABEL[k]), sc.get(k), f.sections.has(k))).join("")}</div>
+        <div class="gpop-hint">Main page: accepted by amvnews · Exam section: the evaluation section (not on the main page) · Your folders: your liked AMVs that aren't in the archive.</div>
+        ${contests.length ? `<div class="gsec">Contest</div><div class="ggrid g3">${contests.map((k) => filterChip("contest", k, esc(k), cc.get(k), f.contests.has(k))).join("")}</div>` : ""}`;
+    } else {
+      const sCount = STARS.map((q) => S.videos.filter((v) => q[2](v.community)).length);
+      const qCount = QUALITY.map((q) => S.videos.filter(q[2]).length);
+      body = `<div class="gsec">Community rating <small>· amvnews visitors' average, out of 5</small></div>
+        <div class="ggrid g3">${STARS.map((q, i) => filterChip("stars", q[0], esc(q[1]), sCount[i], f.stars.has(q[0]))).join("")}</div>
+        <div class="gsec">Video quality</div>
+        <div class="ggrid g3">${QUALITY.map((q, i) => filterChip("quality", q[0], esc(q[1]), qCount[i], f.quality.has(q[0]))).join("")}</div>`;
+    }
+  } else if (tab === "type") {
     const fmts = FORMAT_ORDER.filter((k) => fmtCount.get(k)).concat([...fmtCount.keys()].filter((k) => k && !FORMAT_ORDER.includes(k)));
     body = `<div class="gsec">Type <small>· series</small></div>
       <div class="ggrid g4">${fmts.map((k) => filterChip("format", k, esc(fmtFormat(k)), fmtCount.get(k), f.formats.has(k))).join("")}</div>
@@ -413,12 +576,18 @@ function renderFilterPanel() {
     const nSug = S.anime.filter((a) => a.suggestive).length, nExp = S.anime.filter((a) => a.explicit).length;
     const nDark = S.anime.filter((a) => a.dark).length;
     const nNsfw = S.videos.filter((v) => v.nsfw).length;
+    const anyOf = (col) => S.videos.filter((v) => v._aids && v._aids.some((id) => { const a = S.animeById.get(id); return a && a[col]; })).length;
     const row = (k, title, sub, n) => {
       const val = (f.content || {})[k] || "";
       return `<div class="crow"><div><b>${title}</b><small>${sub} · ${n.toLocaleString()}</small></div>
         <div class="seg">${[["", "Any"], ["only", "Only"], ["hide", "Hide"]].map(([v, l]) => `<button data-content="${k}" data-cval="${v}" class="${val === v ? "on" : ""}">${l}</button>`).join("")}</div></div>`;
     };
-    body = `<div class="gsec">Content <small>· combined from AniList, Kitsu, AnimeThemes and MyAnimeList</small></div>
+    body = amv ? `<div class="gsec">Content <small>· from the anime each AMV uses (AniList, Kitsu, MyAnimeList)</small></div>
+      ${row("sug", "Ecchi / suggestive", "AMVs using an anime with ecchi, fan service or sexual content", anyOf("suggestive"))}
+      ${row("exp", "18+ / explicit", "AMVs using an anime rated adult", anyOf("explicit"))}
+      ${row("dark", "Gore / horror", "AMVs using an anime with gore or horror", anyOf("dark"))}
+      <div class="gpop-hint">The amvnews categories Ecchi and Horror are in the Category tab.</div>`
+    : `<div class="gsec">Content <small>· combined from AniList, Kitsu, AnimeThemes and MyAnimeList</small></div>
       ${row("sug", "Ecchi / suggestive", "series with ecchi, fan service or sexual content", nSug)}
       ${row("exp", "18+ / explicit", "series rated adult (subset of the above)", nExp)}
       ${row("dark", "Gore / horror", "series with gore or horror (MyAnimeList genres, AniList genres and tags)", nDark)}
@@ -434,14 +603,17 @@ function renderFilterPanel() {
   }
   const active = activeFilterList();
   pop.innerHTML = `
-    <div class="ftabs">${tabBtn("type", "Type &amp; season")}${tabBtn("genres", "Genres")}${tabBtn("tags", "Tags")}${tabBtn("content", "Content")}${tabBtn("mylist", "My list")}${tabBtn("more", "Quality &amp; more")}</div>
+    <div class="ftabs">${amv ? tabBtn("cats", "Category") + tabBtn("section", "Section &amp; contest") : tabBtn("type", "Type &amp; season")}${tabBtn("genres", amv ? "Anime genres" : "Genres")}${tabBtn("tags", amv ? "Anime tags" : "Tags")}${tabBtn("content", "Content")}${tabBtn("mylist", "My list")}${tabBtn("more", amv ? "Rating &amp; quality" : "Quality &amp; more")}</div>
     ${active.length ? `<div class="gsel">${active.map((x) => `<button class="achip ${x.g}" data-unsel="${esc(x.g)}|${esc(x.k)}">${esc(x.label)}<span>✕</span></button>`).join("")}</div>` : ""}
     <div class="gpop-body">${body}</div>
     <div class="gpop-foot"><span class="gres" id="gResult"></span>
       <button class="btn sm ghost" data-gact="clear"${active.length ? "" : " disabled"}>Clear filters</button><button class="btn sm primary" data-gact="done">Done</button></div>`;
   const items = applyFilters(baseItems());
-  const nSeries = new Set(items.map((v) => v.anime_id)).size;
-  $("#gResult").innerHTML = `<b>${items.length.toLocaleString()}</b> videos · <b>${nSeries.toLocaleString()}</b> series`;
+  if (amv) $("#gResult").innerHTML = `<b>${items.length.toLocaleString()}</b> AMVs`;
+  else {
+    const nSeries = new Set(items.map((v) => v.anime_id)).size;
+    $("#gResult").innerHTML = `<b>${items.length.toLocaleString()}</b> videos · <b>${nSeries.toLocaleString()}</b> series`;
+  }
   const inp = $("#gSearch");
   if (inp) inp.addEventListener("input", debounce(() => {
     S.genreSearch = inp.value; const pos = inp.selectionStart; renderFilterPanel();
@@ -474,9 +646,7 @@ function setGenre(g) {
 }
 
 function clearAllFilters() {
-  S.filters = { type: "", year: "", series: "", num: "", fav: false, artist: "", genres: new Set(), genreMode: S.filters.genreMode,
-                formats: new Set(), seasons: new Set(), quality: new Set(), lyrics: false, original: false, mylist: new Set(),
-                content: { sug: "", exp: "", dark: "", nsfw: "" } };
+  S.filters = newFilters(S.filters.genreMode);
   S.genreSearch = "";
   $("#q").value = ""; S.q = ""; S.searchIds = null; S.searchRank = null;
   if (S.sort === "relevance") applyUserSort();
@@ -502,7 +672,8 @@ function onFilterClick(e) {
   if (a && a.dataset.gact === "clear") {
     const f = S.filters;
     f.genres.clear(); f.formats.clear(); f.seasons.clear(); f.quality.clear(); f.lyrics = false; f.original = false; f.mylist.clear();
-    f.content = { sug: "", exp: "", nsfw: "" };
+    f.cats.clear(); f.sections.clear(); f.contests.clear(); f.stars.clear();
+    f.content = { sug: "", exp: "", dark: "", nsfw: "" };
     renderFilterPanel(); applyGenreChange(); return true;
   }
   if (a && a.dataset.gact === "done") { toggleFilterPanel(false); return true; }
@@ -568,7 +739,7 @@ function applyFilters(items) {
   if (f.year) out = out.filter((x) => String(x.year) === f.year);
   if (f.num) out = out.filter((x) => String(x.number) === f.num);
   const aset = animeFacetSet();
-  if (aset) out = out.filter((x) => aset.has(x.anime_id));
+  if (aset) out = out.filter((x) => hasAnime(x, aset));
   out = videoFacetFilter(out);
   if (f.fav) out = out.filter((x) => x.fav);
   if (f.artist) {
@@ -577,7 +748,7 @@ function applyFilters(items) {
   }
   if (f.series) {
     const ids = new Set(S.anime.filter((a) => a.title === f.series).map((a) => a.id));
-    if (ids.size) out = out.filter((x) => ids.has(x.anime_id));
+    if (ids.size) out = out.filter((x) => hasAnime(x, ids));
   }
   return out;
 }
@@ -595,6 +766,8 @@ function sortItems(items) {
   else if (s === "added") arr.sort((a, b) => (b.added || 0) - (a.added || 0) || byTitle(a, b));
   else if (s === "number") arr.sort((a, b) => cmpTheme(a, b) || byTitle(a, b));
   else if (s === "fav") arr.sort((a, b) => (b.fav_at || 0) - (a.fav_at || 0) || byTitle(a, b));
+  else if (s === "community") arr.sort((a, b) => (b.community ?? -1) - (a.community ?? -1) || byTitle(a, b));
+  else if (s === "length") arr.sort((a, b) => (b.duration || 0) - (a.duration || 0) || byTitle(a, b));
   else if (s === "liked" || s === "disliked") {
     const f = s === "liked" ? likedAt : dislikedAt, at = new Map();
     const get = (v) => { if (!at.has(v.id)) at.set(v.id, f(v)); return at.get(v.id); };
@@ -741,19 +914,26 @@ function cardHTML(v, idx) {
         <button class="act${rs.liked ? " on" : ""}" data-rate="1" title="${rs.liked ? "Remove like" : "Like: more songs like this in For You (L)"}">${icon("up")}</button>
         <button class="act${rs.disliked ? " on" : ""}" data-rate="-1" title="${rs.disliked ? "Remove dislike (show it in For You again)" : "Dislike: hide from For You and learn to avoid songs like this (D)"}">${icon("down")}</button>
         <button class="act fav${v.fav ? " on" : ""}" data-fav="${v.id}" title="Favorite (F)">${icon("heart")}</button></span>`;
+  const amv = v.kind === "amv";
   const song = v.song ? `${esc(v.song)}${v.artists ? ` <span class="artist">– ${artistLinks(v.artists, "alink quiet")}</span>` : ""}` : `<span class="artist">${v.status === "review" ? "Unidentified" : "Unknown song"}</span>`;
-  const an = S.animeById.get(v.anime_id);
-  const flag = (an && an.explicit ? `<span class="cflag x">18+</span>` : an && an.suggestive ? `<span class="cflag">Ecchi</span>` : "") +
-    (an && an.dark ? `<span class="cflag d">${an.dark > 1 ? "Gore" : "Horror"}</span>` : "");
+  // content flags: the series, or for an AMV any anime it uses
+  const ans = amv ? v._aids.map((i) => S.animeById.get(i)).filter(Boolean) : [S.animeById.get(v.anime_id)].filter(Boolean);
+  const anyA = (col) => ans.reduce((m, a) => Math.max(m, a[col] || 0), 0);
+  const flag = (anyA("explicit") ? `<span class="cflag x">18+</span>` : anyA("suggestive") ? `<span class="cflag">Ecchi</span>` : "") +
+    (anyA("dark") ? `<span class="cflag d">${anyA("dark") > 1 ? "Gore" : "Horror"}</span>` : "");
   let gtag = "";
   if (S.view === "foryou" && S.recGroups.length > 1) {
     const gi = bestGroup(S.rec.get(v.id));
     if (gi >= 0) gtag = `<span class="gtag" style="--g:${groupColor(gi)}" title="Song type, measured from the song's own sound (calm … intense)">${esc(S.recGroups[gi].name)}</span>`;
   }
-  const sub = [v.year, v.folder_season || v.season].filter(Boolean).map(esc).join(`<span class="dot"></span>`) + flag + gtag;
+  const sub = amv
+    ? [v.year, v.editor].filter(Boolean).map(esc).join(`<span class="dot"></span>`) +
+      (v.community != null ? `<span class="cstar" title="amvnews community rating (out of 5)">★ ${v.community.toFixed(1)}</span>` : "") +
+      (v.section === "mine" ? `<span class="cflag mine" title="From your liked AMV folders">Yours</span>` : v.contest ? `<span class="cflag ct" title="${esc(v.contest)}">Contest</span>` : "") + flag + gtag
+    : [v.year, v.folder_season || v.season].filter(Boolean).map(esc).join(`<span class="dot"></span>`) + flag + gtag;
   return `<div class="card${sel}${multi}${many ? " stack" : ""}" data-id="${v.id}" data-idx="${idx}"${many ? ` data-stack="${members.length}"` : ""}>
     <div class="thumb">${ph}${img}
-      <span class="badge ${v.type || ""}">${esc(themeLabel(v))}${many ? "" : ver}</span>
+      <span class="badge ${amv ? "AMV t" + esc(v.type || "") : v.type || ""}">${esc(amv ? v.type || "AMV" : themeLabel(v))}${many ? "" : ver}</span>
       <span class="tr"><span class="info">${tags}${marks}${res ? `<span class="res r${res.replace(/\D/g, "") || "4"}" title="${v.width}×${v.height}">${res}</span>` : ""}</span>${acts}</span>
       ${v.status === "review" ? `<span class="review-flag">Review</span>` : ""}
       ${hidden ? "" : S.view === "foryou" ? (S.rec.has(v.id) ? matchPill(S.rec.get(v.id)) : "")
@@ -814,7 +994,7 @@ function setView(view, opts = {}) {
     S.fyMemo = { top: scroller.scrollTop, sig: fySig() };       // come back to the same place if nothing changed
     if (S.ratedSinceLearn) { S.ratedSinceLearn = 0; api.post("/api/foryou/learn").catch(() => {}); }
   }
-  if (view === "foryou" && !wasForYou && !S.fySetupAsked) maybeAskForYouSetup();
+  if (view === "foryou" && !wasForYou && !S.fySetupAsked && !isAmv()) maybeAskForYouSetup();
   if (view === "foryou" && !wasForYou && S.recMode !== "mix") {     // For You always opens with all signals (the
     S.recMode = "mix"; S.counts.foryou = forYouCount(); updateCounts(); //  most accurate); "Sound" is per visit
   }
@@ -878,6 +1058,27 @@ function matchPill(r, overall = false) {
 }
 
 function forYouEmptyHTML() {
+  if (isAmv()) {
+    const t = S.recStatus || {}, prog = S.recProgress || {};
+    if (S.fyTab === "liked") return `<div><div class="big">👍</div><h3>No liked AMVs yet</h3><div>Hover any AMV and press 👍 (or select it and press L), or add folders of AMVs you love in Settings ▸ AMVs.</div></div>`;
+    if (S.fyTab === "hidden") return `<div><div class="big">👁</div><h3>Nothing hidden</h3><div>AMVs you dislike (👎 or D) disappear from For You and land here.</div></div>`;
+    if (prog.state === "running" && !S.rec.size) {
+      const pct = prog.total ? Math.round(100 * prog.done / prog.total) : null;
+      return `<div class="fy-empty"><div class="big">✨</div><h3>${esc(prog.phase || "Learning your taste…")}</h3>
+        <div>${pct != null ? `${prog.done.toLocaleString()} / ${prog.total.toLocaleString()} (${pct}%)` : esc(prog.current || "")}</div>
+        <div class="hint">Every AMV is watched and listened to once (how well the cuts follow the music, the song, the look). Your liked AMVs go first; results appear here as they're ready.</div></div>`;
+    }
+    if (!t.engine_ready) return `<div class="fy-empty"><div class="big">✨</div><h3>AMV recommendations from your taste</h3>
+      <div>Kanade learns from AMVs you love (the song, how well the editing follows it, the anime and the look) and ranks your AMV library.</div>
+      <ol><li>Install the For You engine (Settings ▸ For You)</li><li>Pick your AMV library and folders of AMVs you love in <b>Settings ▸ AMVs</b></li><li>Kanade analyses everything in the background</li></ol>
+      <button class="btn primary" data-fy="settings">${icon("gear")}Set up</button></div>`;
+    if (!(t.folders || []).length && !S.counts.favs) return `<div class="fy-empty"><div class="big">♡</div><h3>Tell Kanade which AMVs you like</h3>
+      <div>Add folders of AMVs you love in Settings ▸ AMVs, or favourite / 👍 a few AMVs.</div>
+      <button class="btn primary" data-fy="settings">${icon("gear")}Choose folders</button></div>`;
+    if (prog.state === "error") return `<div class="fy-empty"><div class="big">!</div><h3>For You analysis stopped</h3><div>${esc(prog.error || "")}</div><button class="btn" data-fy="analyze">Try again</button></div>`;
+    if (!S.rec.size) return `<div class="fy-empty"><div class="big">✨</div><h3>Getting ready…</h3><div>AMV analysis starts after the openings are done.</div><button class="btn" data-fy="analyze">Start analysis now</button></div>`;
+    return `<div><div class="big">∅</div><h3>No matches</h3><div>Try a different search or clear the filters.</div></div>`;
+  }
   if (S.fyTab === "liked") return `<div><div class="big">👍</div><h3>No liked songs yet</h3><div>Hover any video and press 👍 (or select it and press L). Favourites count as likes too.</div></div>`;
   if (S.fyTab === "hidden") return `<div><div class="big">👁</div><h3>Nothing hidden</h3><div>Songs you dislike (👎 or D) disappear from For You and land here. For You learns to avoid songs like them.</div></div>`;
   const t = S.recStatus || {};
@@ -909,6 +1110,12 @@ function emptyHTML() {
   if (!S.videos.length && S.loadError) {
     return `<div><div class="big">⟳</div><h3>Can't reach Kanade's library service</h3><div>Retrying automatically… If this stays, close Kanade and open it again.<br><small style="opacity:.6">${esc(S.loadError)}</small></div></div>`;
   }
+  if (!S.videos.length && isAmv()) {
+    const p = S.boot?.status?.pipeline, running = p && p.state === "running";
+    return `<div><div class="big">🎞</div><h3>${running ? "Building your AMV library…" : "Your AMV library is empty"}</h3>
+      <div>${running ? esc(p.phase) : "Choose your AMV library folder (and folders of AMVs you like) in Settings ▸ AMVs."}</div>
+      ${running ? "" : `<button class="btn primary" data-fy="settings" style="margin-top:14px">${icon("gear")}Open AMV settings</button>`}</div>`;
+  }
   if (!S.videos.length) {
     const p = S.boot?.status?.pipeline;
     const running = p && p.state === "running";
@@ -924,12 +1131,12 @@ function renderVideoGrid() {
   const items = stackItems(flatItems);
   const stacked = items.length !== flatItems.length;
   const parts = [stacked ? `${items.length.toLocaleString()} song${items.length === 1 ? "" : "s"} <span class="muted2">(${flatItems.length.toLocaleString()} videos)</span>`
-                         : `${items.length.toLocaleString()} video${items.length === 1 ? "" : "s"}`];
+                         : `${items.length.toLocaleString()} ${isAmv() ? "AMV" : "video"}${items.length === 1 ? "" : "s"}`];
   if (S.q) parts.push(`matching “${esc(S.q)}”`);
   if (S.view === "foryou") {
     // every analysed video is ranked here, best first; the % says how well each one fits
     const prog = S.recProgress || {};
-    const unit = stacked ? "song" : "video";
+    const unit = isAmv() ? "AMV" : stacked ? "song" : "video";
     parts.length = 0;
     if (S.fyTab === "rec") {
       const strong = items.reduce((n, v) => n + (recScore(S.rec.get(v.id)) >= 85 ? 1 : 0), 0);
@@ -983,7 +1190,8 @@ function renderVideoGrid() {
     const t = S.recStatus || {};
     // liked songs in the library (the Liked tab) + liked-folder files that have no copy in the library
     const nSongs = t.liked_songs ?? t.taste_count, nLoose = t.liked_songs != null ? (t.loose || 0) : 0;
-    const based = t.taste_count ? `learned from ${nSongs.toLocaleString()} liked song${nSongs === 1 ? "" : "s"}${nLoose ? ` + ${nLoose} file${nLoose === 1 ? "" : "s"} not in your library` : ""}` : "";
+    const unitL = isAmv() ? "AMV" : "song";
+    const based = t.taste_count ? `learned from ${nSongs.toLocaleString()} liked ${unitL}${nSongs === 1 ? "" : "s"}${nLoose ? ` + ${nLoose} file${nLoose === 1 ? "" : "s"} not in your library` : ""}` : "";
     const basedTip = nLoose ? `${nLoose} file${nLoose === 1 ? "" : "s"} in your liked folders ${nLoose === 1 ? "has" : "have"} no copy in your library, so ${nLoose === 1 ? "it isn't" : "they aren't"} in the Liked tab; For You still learns from how ${nLoose === 1 ? "it sounds" : "they sound"}:\n` + (t.loose_names || []).join("\n") : "";
     const nLiked = new Set(S.videos.filter(isLiked).map(songKey)).size;
     const nHidden = new Set(S.videos.filter((x) => x.rating === -1).map(songKey)).size;
@@ -994,8 +1202,10 @@ function renderVideoGrid() {
         <button data-fytab="liked" class="${S.fyTab === "liked" ? "on" : ""}">${icon("up")}Liked<b>${nLiked || ""}</b></button>
         <button data-fytab="hidden" class="${S.fyTab === "hidden" ? "on" : ""}">${icon("down")}Hidden<b>${nHidden || ""}</b></button></div>
       <div class="seg fy-mode" title="What “similar” means">
-        <button data-mode-fy="mix" class="${S.recMode === "mix" ? "on" : ""}" title="Sound, the look of the video, the anime's genres and who sings it (most accurate)">${icon("op")}Sound + look + genre</button>
-        <button data-mode-fy="audio" class="${S.recMode !== "mix" ? "on" : ""}" title="Only how the songs sound">${icon("ed")}Sound</button></div></div>
+        ${isAmv() ? `<button data-mode-fy="mix" class="${S.recMode === "mix" ? "on" : ""}" title="The song, the editing, the look of the video and the anime used, plus quality (most accurate)">${icon("op")}Everything</button>
+        <button data-mode-fy="audio" class="${S.recMode !== "mix" ? "on" : ""}" title="The song and how well the editing follows it, plus quality (the amvnews rating, or an estimate)">${icon("ed")}Song &amp; quality</button>`
+        : `<button data-mode-fy="mix" class="${S.recMode === "mix" ? "on" : ""}" title="Sound, the look of the video, the anime's genres and who sings it (most accurate)">${icon("op")}Sound + look + genre</button>
+        <button data-mode-fy="audio" class="${S.recMode !== "mix" ? "on" : ""}" title="Only how the songs sound">${icon("ed")}Sound</button>`}</div></div>
       <div class="fy-right">
       ${S.fyTab === "rec" && S.recHist.length > 1 ? `<select class="fy-hist${S.recHistAt ? " on" : ""}" id="fyHist" title="Look back: For You's picks from before you rated more songs">
         <option value="">${S.recHistAt ? "Back to latest" : "History"}</option>
@@ -1368,8 +1578,69 @@ document.addEventListener("click", (e) => {
   if (b) { e.preventDefault(); e.stopPropagation(); setGenre(b.dataset.genre); }
 }, true);
 
+/** The details panel of an AMV: who made it, the song, the anime it uses, amvnews data and how it fits your taste. */
+function amvDetailsHTML(v) {
+  const lv = S.byId.get(v.id) || v;
+  const rs = rateState([lv]);
+  const thumb = v.thumb_state === 1 ? `<img src="${tok("/thumb/" + v.id + "?v=" + (v.media_at || 0))}" alt="">` : "";
+  const series = v.amv_series || [], linked = new Set(series.map((x) => x.id));
+  const named = (v.amv_anime || []);
+  const genres = new Set(), tags = new Set();
+  for (const x of series) { const a = S.animeById.get(x.id); if (a) { (a.genres || []).forEach((g) => genres.add(g)); (a.tags || []).slice(0, 4).forEach((t) => tags.add(t)); } }
+  const r = S.rec.get(v.id);
+  const page = /^https?:\/\//i.test(v.amv_page || "") ? v.amv_page : null;
+  const sec = SECTION_LABEL[v.amv_section] || "";
+  return `<div class="d-media" id="dMedia">${thumb}
+      <button class="playbig" data-act="play" title="Play in VLC (Enter)">${icon("play")}</button>
+      <button class="close" data-act="close" title="Close (Esc)">${icon("x")}</button></div>
+    <div class="d-body">
+      <div class="d-badges"><span class="badge AMV t${esc(v.type || "")}">${esc(v.type || "AMV")}</span>
+        ${sec ? `<span class="pill">${esc(sec)}</span>` : ""}
+        ${v.amv_contest ? `<span class="pill">${esc(v.amv_contest)}</span>` : ""}
+        ${v.amv_community != null ? `<span class="pill" title="amvnews community rating (out of 5)">★ ${Number(v.amv_community).toFixed(2)}</span>` : ""}</div>
+      <div class="d-title">${esc(v.title)}</div>
+      ${v.amv_editor ? `<div class="d-alt">by <a href="#" class="alink" data-amveditor="${esc(v.amv_editor)}" title="More AMVs by this editor">${esc(v.amv_editor)}</a></div>` : ""}
+      <div class="d-song"><div class="s">${esc(v.song_title || "Unknown song")}</div><div class="a">${artistLinks(v.artists) || "Unknown artist"}</div></div>
+      <div class="d-actions">
+        <button class="btn primary" data-act="play">${icon("play")}Play in VLC</button>
+        <button class="btn" data-act="fav">${icon("heart")}${v.fav ? "Unfavorite" : "Favorite"}</button>
+        <button class="btn${rs.liked ? " on-up" : ""}" data-act="like" title="${rs.liked ? "Remove like" : "More AMVs like this in For You (L)"}">${icon("up")}${rs.liked ? "Liked" : "Like"}</button>
+        <button class="btn${rs.disliked ? " on-down" : ""}" data-act="dislike" title="${rs.disliked ? "Show it in For You again" : "Hide from For You and learn to avoid AMVs like this (D)"}">${icon("down")}${rs.disliked ? "Disliked" : "Dislike"}</button>
+        <button class="btn" data-act="reveal">${icon("folder")}Show in folder</button>
+        <button class="btn" data-act="preview">${icon("op")}Preview here</button>
+        ${page ? `<button class="btn" data-ext="${esc(page)}" title="Open this AMV's page on amvnews (in your browser)">${icon("link")}amvnews page</button>` : ""}
+      </div>
+      ${named.length || series.length ? `<div class="d-sec"><h4>Anime used (${Math.max(named.length, series.length)})</h4><div class="amvanime">
+        ${series.map((x) => `<button class="gpill anime" data-amvanime="${x.id}" title="Every AMV that uses this anime">${esc(x.title)}</button>`).join("")}
+        ${named.filter((n, i) => i >= series.length || !series.length).map((n) => `<span class="gpill plain" title="Not found in the anime catalogue">${esc(n)}</span>`).join("")}</div>
+        ${genres.size || tags.size ? `<div class="genres" style="margin-top:10px">${genrePills([...genres], [...tags], 8)}</div>` : ""}</div>` : ""}
+      ${(v.amv_categories || []).length ? `<div class="d-sec"><h4>Categories</h4><div class="amvanime">${v.amv_categories.map((c) => `<button class="gpill" data-amvcat="${esc(c)}">${esc(c)}</button>`).join("")}</div></div>` : ""}
+      ${r ? `<div class="d-sec"><h4>For You</h4><dl class="kv">
+        <dt>Match</dt><dd><b>${Math.round(r.a)}%</b> by song &amp; quality · <b>${Math.round(r.m)}%</b> by everything</dd>
+        ${r.q != null && r.q >= 0 ? `<dt>Quality</dt><dd title="Percentile in the library. Quality: the amvnews community rating, or for AMVs without one an estimate learned from rated AMVs. Editing: how well the cuts and motion follow the music"><b>${Math.round(r.q)}%</b> quality${r.sy != null && r.sy >= 0 ? ` · <b>${Math.round(r.sy)}%</b> editing on the music` : ""}</dd>` : ""}
+        ${r.ga && S.recGroups.length > 1 ? `<dt>Song type</dt><dd>${(() => { const i = bestGroup(r); return i >= 0 ? esc(S.recGroups[i]?.name || "") : "—"; })()}</dd>` : ""}
+        ${r.wa ? `<dt>Sounds like</dt><dd>${esc(r.wa)}</dd>` : ""}${r.wv ? `<dt>Looks like</dt><dd>${esc(r.wv)}</dd>` : ""}</dl></div>` : ""}
+      <div class="d-sec"><h4>AMV</h4><dl class="kv">
+        <dt>Year</dt><dd>${esc(v.amv_date || v.year || "—")}</dd>
+        ${v.amv_id ? `<dt>amvnews</dt><dd>${page ? `<a href="#" data-ext="${esc(page)}" style="color:var(--accent)">#${Number(v.amv_id)}</a>` : `#${Number(v.amv_id)}`}</dd>` : ""}
+        ${(v.amv_subtitles || []).length ? `<dt>Subtitles</dt><dd class="path">${v.amv_subtitles.map(esc).join("<br>")}</dd>` : ""}
+        ${(v.amv_liked_copies || []).length ? `<dt>In your folders</dt><dd class="path">${v.amv_liked_copies.map(esc).join("<br>")}</dd>` : ""}
+      </dl></div>
+      <div class="d-sec"><h4>File</h4><dl class="kv">
+        <dt>Filename</dt><dd class="path">${esc(v.filename)}</dd>
+        <dt>Path</dt><dd class="path">${esc(v.path)}</dd>
+        <dt>Duration</dt><dd>${fmtDur(v.duration) || "—"}</dd>
+        <dt>Resolution</dt><dd>${v.width ? `${v.width}×${v.height}` : "—"}</dd>
+        <dt>Size</dt><dd>${v.size ? fmtSize(v.size) : "—"}</dd>
+        <dt>Added</dt><dd>${fmtDate(v.date_added)}</dd>
+        ${v.exists ? "" : `<dt>Status</dt><dd style="color:var(--danger)">File missing on disk</dd>`}
+      </dl></div>
+    </div>`;
+}
+
 function detailsHTML(v) {
   const lv = S.byId.get(v.id) || v;
+  if (v.kind === "amv" || lv.kind === "amv") return amvDetailsHTML(v);
   const rs = rateState(songVideos(lv));
   const others = songVideos(lv).slice().sort((a, b) => (a.version || 1) - (b.version || 1) || versionQuality(a, b));
   const conf = Math.round((v.confidence || 0) * 100);
@@ -1445,6 +1716,12 @@ $("#details").addEventListener("click", async (e) => {
   if (ext) { e.preventDefault(); return openExternal(ext.dataset.ext); }
   const dp = e.target.closest("[data-dplay]");
   if (dp) { e.stopPropagation(); return play(Number(dp.dataset.dplay)); }
+  const aa = e.target.closest("[data-amvanime]");
+  if (aa) return filterAmvAnime(Number(aa.dataset.amvanime));
+  const ac = e.target.closest("[data-amvcat]");
+  if (ac) { S.filters.cats = new Set([ac.dataset.amvcat]); toast(`Showing ${ac.dataset.amvcat} · use Clear to show everything again`); return applyGenreChange(); }
+  const ae = e.target.closest("[data-amveditor]");
+  if (ae) { e.preventDefault(); $("#q").value = ae.dataset.amveditor; if (!isGridView() || S.view === "foryou") setView("all"); return runSearch(); }
   const dv = e.target.closest("[data-dver]");
   if (dv) { const nid = Number(dv.dataset.dver); if (nid !== S.focus) { S.focus = nid; refreshSelectionClasses(); openDetails(nid); } return; }
   const b = e.target.closest("[data-act]"); if (!b || S.focus == null) return;
@@ -1532,7 +1809,7 @@ function openTeach() {
   const seenSong = new Set();
   for (const v of ranked) {
     const k = songKey(v);
-    const f = franchiseKey(v);
+    const f = v.kind === "amv" ? "e:" + (v.editor || v.id) : franchiseKey(v);     // AMVs: one per editor
     if (seenSong.has(k) || seenSeries.has(f)) continue;
     seenSong.add(k); seenSeries.add(f);
     queue.push(songVideos(v).slice().sort(versionQuality)[0]);
@@ -1551,9 +1828,9 @@ function openTeach() {
       <div class="modal-body teach-body">
         <div class="teach-video"><video src="${tok("/media/" + v.id)}#t=${(v.duration ? v.duration * 0.25 : 0).toFixed(1)}" autoplay playsinline controls></video>
           ${r ? matchPill(r) : ""}</div>
-        <div class="teach-meta"><div class="t1">${esc(v.title)} <span class="badge ${v.type || ""}">${esc(themeLabel(v))}</span></div>
+        <div class="teach-meta"><div class="t1">${esc(v.title)} ${v.kind === "amv" ? `<span class="badge AMV t${esc(v.type || "")}">${esc(v.type || "AMV")}</span>` : `<span class="badge ${v.type || ""}">${esc(themeLabel(v))}</span>`}</div>
           <div class="t2">${esc(v.song || "Unknown song")}${v.artists ? ` – ${esc(v.artists)}` : ""}</div>
-          <div class="t3">${esc([v.year, v.folder_season || v.season].filter(Boolean).join(" · "))}${r && r.wa ? ` · sounds like ${esc(r.wa)}` : ""}</div></div>
+          <div class="t3">${esc((v.kind === "amv" ? [v.year, v.editor && "by " + v.editor] : [v.year, v.folder_season || v.season]).filter(Boolean).join(" · "))}${r && r.wa ? ` · sounds like ${esc(r.wa)}` : ""}</div></div>
         <div class="teach-btns">
           <button class="btn tdown" data-trate="-1">${icon("down")}Not for me <kbd>D</kbd></button>
           <button class="btn" data-trate="0">Skip <kbd>S</kbd></button>
@@ -1891,8 +2168,9 @@ canvas.addEventListener("contextmenu", (e) => {
   const allFav = ids.every((i) => S.byId.get(i)?.fav);
   const items = [];
   if (!many) items.push({ label: "Play", icon: "play", k: "Enter", fn: () => play(id) });
-  if (!many && v && v.anime_id && S.view !== "anime") items.push({ label: "Open series page", icon: "series", fn: () => setView("anime", { seriesId: v.anime_id }) });
-  if (!many && v && v.anime_id) items.push({ label: "Open series in a new window", icon: "series", fn: () => openSeriesWindow(v.anime_id) });
+  if (!many && v && v.kind === "amv" && /^https?:/i.test(v.page || "")) items.push({ label: "Open amvnews page", icon: "link", fn: () => openExternal(v.page) });
+  if (!many && v && v.kind !== "amv" && v.anime_id && S.view !== "anime") items.push({ label: "Open series page", icon: "series", fn: () => setView("anime", { seriesId: v.anime_id }) });
+  if (!many && v && v.kind !== "amv" && v.anime_id) items.push({ label: "Open series in a new window", icon: "series", fn: () => openSeriesWindow(v.anime_id) });
   if (!many && songVideos(v).length > 1) items.push({ label: `Show all ${songVideos(v).length} versions`, icon: "stack", fn: () => openVersions(id) });
   if (!many) items.push({ label: "View details", icon: "info", fn: () => { S.focus = id; refreshSelectionClasses(); openDetails(id); } });
   if (!many) items.push({ label: "Open containing folder", icon: "folder", fn: () => reveal(id) });
@@ -1905,7 +2183,7 @@ canvas.addEventListener("contextmenu", (e) => {
   items.push({ sep: true });
   items.push({ label: many ? `Copy ${ids.length} videos to a folder…` : "Copy to a folder…", icon: "folder", fn: () => openCopy(ids) });
   if (!many && v && v.artists) for (const a of splitArtists(v.artists).slice(0, 2)) items.push({ label: `More by ${a}`, icon: "ed", fn: () => showArtist(a) });
-  items.push({ label: many ? `Edit ${ids.length} videos…` : "Edit metadata…", icon: "edit", k: "E", fn: () => openEditor(ids) });
+  if (!isAmv()) items.push({ label: many ? `Edit ${ids.length} videos…` : "Edit metadata…", icon: "edit", k: "E", fn: () => openEditor(ids) });
   items.push({ label: allFav ? "Remove from favorites" : "Add to favorites", icon: "heart", k: "F", fn: () => toggleFav(ids, !allFav) });
   if (ids.some((i) => S.byId.get(i)?.status === "review")) items.push({ label: "Accept suggested match", icon: "check", fn: async () => { const r = await api.post("/api/accept", { ids }); toast(`Accepted ${r.accepted}`); loadData(); } });
   if (ids.some((i) => S.byId.get(i)?.override)) items.push({ label: "Reset corrections", icon: "refresh", fn: async () => { await api.post("/api/override/clear", { ids }); toast("Corrections removed"); loadData(); } });
@@ -2005,7 +2283,7 @@ function renderBulkbar() {
     <button class="btn sm" data-b="copy">${icon("folder")}Copy to folder…</button>
     <button class="btn sm" data-b="like">${icon("up")}Like</button>
     <button class="btn sm" data-b="dislike">${icon("down")}Dislike</button>
-    <button class="btn sm" data-b="edit">${icon("edit")}Edit / assign…</button>
+    ${isAmv() ? "" : `<button class="btn sm" data-b="edit">${icon("edit")}Edit / assign…</button>`}
     ${anyReview ? `<button class="btn sm" data-b="accept">${icon("check")}Accept suggestions</button>` : ""}
     <button class="btn sm ghost" data-b="clear" title="Clear selection">${icon("x")}</button>`;
   bb.onclick = async (e) => {
@@ -2145,7 +2423,31 @@ async function renderSettings() {
   const ei = await api.get("/api/engine/info").catch(() => null);
   const cat = b.catalog;
   if (S.view !== "settings") return;
-  page.innerHTML = `
+  const ta = b.taste_amv || {}, sm = ta.rank_summary || {};
+  const ac = modeSlot("amv").counts || {};
+  const pctTxt = (x) => (x != null ? `${Math.round(x)}%` : "—");
+  const amvPanel = `<div class="panel" id="amvPanel"><h3>AMVs</h3><p class="desc">A second library for AMVs, MADs, MEPs, GMVs and other fan edits, switched with <b>Openings | AMVs</b> at the top of the sidebar.
+    Kanade only reads these folders. If the library folder holds an amvnews archive (with its listing file), every AMV gets its editor, song, anime, categories, contest and community rating from it.</p>
+    <div class="form-grid">
+      <div class="field"><label>AMV library folder <small>· every video in it counts as an AMV</small></label><div class="inline"><input id="s_amvroot" value="${esc(st.amv_root || "")}" placeholder="D:\\AMV"><button class="btn" data-s="pick-amvroot">${icon("folder")}Browse…</button></div></div>
+    </div>
+    <h4 class="sub-h">Your liked AMVs</h4>
+    <p class="desc">Folders of AMVs you love (any drive; subfolders included). Folders can mix AMVs with other videos: only files whose name marks them as an AMV are used (see the names below). They teach For You your taste; AMVs that aren't in the library also appear in it, marked “Yours”.</p>
+    <div class="tlist" id="amv_list"></div>
+    <div class="inline" style="margin-top:10px"><input id="amv_new" placeholder="Paste a folder path, or use Browse…"><button class="btn" data-s="amv-browse">${icon("folder")}Browse…</button><button class="btn" data-s="amv-add">Add</button></div>
+    <div class="field" style="margin-top:14px"><label>Names that mark an AMV <small>· comma-separated; a file in a liked folder is used when its name contains one of them as a word</small></label>
+      <textarea id="s_amvkw" rows="2" spellcheck="false">${esc(st.amv_keywords || "")}</textarea></div>
+    <div class="stat-grid" style="margin-top:16px">
+      <div class="stat"><b>${(ac.total || 0).toLocaleString()}</b><span>AMVs</span></div>
+      <div class="stat"><b>${(ac.mine || 0).toLocaleString()}</b><span>only in your folders</span></div>
+      <div class="stat"><b>${(ta.analysed || 0).toLocaleString()}</b><span>analysed</span></div>
+      <div class="stat"><b>${(ta.taste_count || 0).toLocaleString()}</b><span>liked (learning from)</span></div>
+    </div>
+    ${sm.heldout_library_n ? `<div class="status-line" style="margin-top:12px"><span class="dotc"></span>Model check: your liked AMVs that are in the library, each hidden from the model in turn, rank at the ${pctTxt(sm.heldout_library_median_pct)} percentile (median of ${sm.heldout_library_n}); ${pctTxt(100 * (sm.heldout_library_top5 || 0))} of them in the top 5 %</div>` : ""}
+    ${sm.quality_vs_community_r != null ? `<div class="status-line"><span class="dotc"></span>Quality estimate vs. amvnews ratings (AMVs it never trained on): r = ${sm.quality_vs_community_r} · editing measurements alone: r = ${sm.sync_vs_community_r ?? "—"}</div>` : ""}
+    <div class="row-actions" style="margin-top:12px"><button class="btn primary" data-s="amv-save">${icon("check")}Save &amp; scan AMVs</button>
+      ${ta.engine_ready ? `<button class="btn" data-s="engine-analyze">${icon("refresh")}Analyse now</button>` : `<span class="muted2">Recommendations need the AI engine: install it under For You below.</span>`}</div></div>`;
+  page.innerHTML = (isAmv() ? amvPanel : "") + `
   <div class="panel"><h3>Library</h3><p class="desc">Kanade only reads this folder. It never renames, moves or deletes your videos.</p>
     <div class="form-grid">
       <div class="field"><label>Archive folder</label><div class="inline"><input id="s_root" value="${esc(st.archive_root)}"><button class="btn" data-s="pick-root">${icon("folder")}Browse…</button></div></div>
@@ -2164,6 +2466,7 @@ async function renderSettings() {
       <button class="btn" data-s="rematch">Re-identify all (keeps corrections)</button>
       <button class="btn" data-s="thumbs">Retry failed thumbnails</button>
     </div></div>
+  ${isAmv() ? "" : amvPanel}
   <div class="panel"><h3>For You · your taste</h3><p class="desc">Folders of openings/endings you love: add as many as you like, from any drive (subfolders are included, any video format; Kanade only reads them). Kanade learns how they sound and look and ranks your library in <b>For You</b>; 👍 / 👎 on any video teach it more. Analysis runs in the background at low priority (it only pauses while a video is playing).</p>
     <div class="tlist" id="t_list"></div>
     <div class="inline" style="margin-top:10px"><input id="t_new" placeholder="Paste a folder path, or use Browse… (add as many folders as you like)"><button class="btn" data-s="t-browse">${icon("folder")}Browse…</button><button class="btn" data-s="t-add">Add</button></div>
@@ -2213,11 +2516,30 @@ async function renderSettings() {
   <div class="row-actions" style="max-width:920px;justify-content:flex-end"><button class="btn primary" data-s="save">${icon("check")}Save settings</button></div>`;
   S.tasteDraft = [...((b.taste && b.taste.folders) || st.taste_folders || [])];
   renderTasteList();
+  S.amvDraft = [...(st.amv_taste_folders || [])];
+  renderAmvList();
+  const amvBody = () => ({ amv_root: $("#s_amvroot").value.trim(), amv_taste_folders: S.amvDraft,
+                           amv_keywords: $("#s_amvkw").value.replace(/\s*\n\s*/g, ", ").trim() });
   page.onclick = async (e) => {
     const btn = e.target.closest("[data-s]"); if (!btn) return;
     const a = btn.dataset.s;
     try {
       if (a === "pick-root") { const r = await api.post("/api/pick-folder", { kind: "folder" }); if (r.path) $("#s_root").value = r.path; }
+      if (a === "pick-amvroot") { const r = await api.post("/api/pick-folder", { kind: "folder" }); if (r.path) $("#s_amvroot").value = r.path; }
+      if (a === "amv-browse") {
+        const r = await api.post("/api/pick-folder", { kind: "folder" });
+        if (r.path && !S.amvDraft.includes(r.path)) { S.amvDraft.push(r.path); renderAmvList(); toast("Folder added · press “Save & scan AMVs” when done"); }
+      }
+      if (a === "amv-add") { const v = $("#amv_new").value.trim(); if (v && !S.amvDraft.includes(v)) { S.amvDraft.push(v); renderAmvList(); } $("#amv_new").value = ""; }
+      if (a === "amv-del") { S.amvDraft.splice(Number(btn.dataset.i), 1); renderAmvList(); }
+      if (a === "amv-save") {
+        const nv = $("#amv_new").value.trim(); if (nv && !S.amvDraft.includes(nv)) S.amvDraft.push(nv);
+        const r = await api.post("/api/settings", amvBody());
+        S.settings = r.settings;
+        await api.post("/api/scan").catch(() => {});
+        toast("Saved · scanning your AMV folders");
+        renderSettings();
+      }
       if (a === "pick-vlc") { const r = await api.post("/api/pick-folder", { kind: "file" }); if (r.path) $("#s_vlc").value = r.path; }
       if (a === "scan") { await api.post("/api/scan"); toast("Scan started"); }
       if (a === "sync") { await api.post("/api/sync-catalog"); toast("Catalogue sync started"); }
@@ -2253,7 +2575,7 @@ async function renderSettings() {
           mal_client_id: $("#s_mal").value.trim(), mal_user: $("#s_maluser").value.trim(),
           ollama_url: $("#s_ourl").value.trim(), ollama_model: $("#s_omodel").value.trim(), accept_confidence: Number($("#s_accept").value) || 0.85,
           workers: Number($("#s_workers").value) || 4, thumb_width: Number($("#s_tw").value) || 480,
-          auto_rescan_minutes: Math.max(0, Number($("#s_rescan").value) || 0),
+          auto_rescan_minutes: Math.max(0, Number($("#s_rescan").value) || 0), ...amvBody(),
         });
         S.settings = r.settings; toast("Settings saved");
       }
@@ -2320,8 +2642,9 @@ function openWelcome() {
       <p>Choose the folder that holds your anime openings and endings (for example an AnimeThemes archive organised by year, like <code>2015\\Spring\\…</code>). Subfolders are included. Kanade only reads it and never changes your files.</p>
       <div class="inline"><input id="wRoot" placeholder="D:\\AnimeThemes" value="${esc(S.settings.archive_root || "")}"><button class="btn" id="wPick">${icon("folder")}Browse…</button></div>
       ${S.boot && !S.boot.tools.ok ? `<p class="sp-warn">${esc(S.boot.tools.help)}</p>` : ""}
-      <div class="sp-actions"><button class="btn primary" id="wGo">Continue</button></div></div>`;
+      <div class="sp-actions"><button class="btn ghost" id="wAmv" title="Skip openings: set up the AMV library instead">Only AMVs</button><button class="btn primary" id="wGo">Continue</button></div></div>`;
   $("#modalWrap").classList.remove("hidden");
+  $("#wAmv").onclick = () => { S.modalLocked = false; closeModal(); setMode("amv"); openAmvSettings(); };
   $("#wPick").onclick = async () => { try { const r = await api.post("/api/pick-folder"); if (r.path) $("#wRoot").value = r.path; } catch (e) { toast(e.message, true); } };
   $("#wGo").onclick = async () => {
     const root = $("#wRoot").value.trim();
@@ -2466,7 +2789,7 @@ function forYouSections(items) {
     // best matches first, at most 2 songs per franchise, so one long-running show can't fill a whole section
     const top = [], perSeries = new Map();
     for (const v of per[i].sort((a, b) => score(b) - score(a))) {
-      const f = franchiseKey(v), n = perSeries.get(f) || 0;
+      const f = v.kind === "amv" ? "e:" + (v.editor || v.id) : franchiseKey(v), n = perSeries.get(f) || 0;   // AMVs: 2 per editor
       if (n >= 2) continue;
       perSeries.set(f, n + 1);
       top.push(v);
@@ -2528,8 +2851,10 @@ $("#tasteBar").addEventListener("click", async (e) => {
 /** New results never reshuffle the page you're looking at: while For You is open they wait (a "Show" link
     appears) and are used the next time you open For You. */
 async function loadRecs() {
+  const mode = S.mode;
   try {
-    const d = await api.get("/api/foryou");
+    const d = await api.get("/api/foryou" + (mode === "amv" ? "?kind=amv" : ""));
+    if (mode !== S.mode) return;                  // the library was switched meanwhile
     S.recStatus = d.status || {};
     S.recProgress = d.progress || S.recProgress;
     if (d.rank_at && d.rank_at === S.recRankAt) return;
@@ -2541,7 +2866,7 @@ async function loadRecs() {
 function applyRecs(d) {
   const m = new Map();
   const nums = (x) => (x ? x.split(",").map(Number) : null);
-  for (const [id, a, mix, wa, wv, ga, gm, lf] of d.rows) m.set(id, { a, m: mix, wa, wv, ga: nums(ga), gm: nums(gm), lf: !!lf, la: lf || 0 });
+  for (const [id, a, mix, wa, wv, ga, gm, lf, q, sy] of d.rows) m.set(id, { a, m: mix, wa, wv, ga: nums(ga), gm: nums(gm), lf: !!lf, la: lf || 0, q, sy });
   S.recLatest = m;
   S.rec = S.recHistAt && S.recHistRows ? historyMap(S.recHistRows) : m;
   S.recRankAt = d.rank_at;
@@ -2595,7 +2920,9 @@ function histWhen(at, long = false) {
 }
 async function loadRecHistory() {
   try {
-    const r = await api.get("/api/foryou/history");
+    const mode = S.mode;
+    const r = await api.get("/api/foryou/history" + (mode === "amv" ? "?kind=amv" : ""));
+    if (mode !== S.mode) return;
     const was = S.recHist.map((h) => h.at).join();
     S.recHist = r.rows || [];
     if (S.recHistAt && !S.recHist.some((h) => h.at === S.recHistAt)) viewRecHistory(null);   // thinned out meanwhile
@@ -2617,7 +2944,7 @@ function historyMap(rows) {
 async function viewRecHistory(at) {
   if (at) {
     try {
-      const r = await api.get(`/api/foryou/history?at=${encodeURIComponent(at)}`);
+      const r = await api.get(`/api/foryou/history?at=${encodeURIComponent(at)}${isAmv() ? "&kind=amv" : ""}`);
       if (!r.rows || !r.rows.length) { toast("That earlier list is no longer available", true); return loadRecHistory(); }
       S.recHistRows = r.rows; S.recHistAt = at; S.rec = historyMap(r.rows);
     } catch (err) { toast(err.message, true); return; }
@@ -2638,6 +2965,18 @@ function applyPendingRecs() {
 }
 const fySig = () => [S.recRankAt, S.recHistAt, S.fyTab, S.recGroup, S.recMode, S.q, S.stack].join("|");
 
+function renderAmvList() {
+  const box = $("#amv_list"); if (!box) return;
+  box.innerHTML = S.amvDraft.length ? S.amvDraft.map((f, i) => `<div class="titem">${icon("folder")}<span title="${esc(f)}">${esc(f)}</span><button class="icon-btn" data-s="amv-del" data-i="${i}" title="Remove">${icon("x")}</button></div>`).join("")
+    : `<div class="tempty">No folders yet. Add folders of AMVs you love.</div>`;
+}
+/** Settings, scrolled to the AMV section. */
+function openAmvSettings() {
+  setView("settings");
+  const go = (n) => { const p = $("#amvPanel"); if (p) p.scrollIntoView({ block: "start" }); else if (n) setTimeout(() => go(n - 1), 150); };
+  go(20);
+}
+
 function renderTasteList() {
   const box = $("#t_list"); if (!box) return;
   box.innerHTML = S.tasteDraft.length ? S.tasteDraft.map((f, i) => `<div class="titem">${icon("folder")}<span title="${esc(f)}">${esc(f)}</span><button class="icon-btn" data-s="t-del" data-i="${i}" title="Remove">${icon("x")}</button></div>`).join("")
@@ -2646,6 +2985,7 @@ function renderTasteList() {
 
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-fy]"); if (!b) return;
+  if (b.dataset.fy === "settings" && isAmv()) return openAmvSettings();
   if (b.dataset.fy === "settings") openForYouSetup();
   if (b.dataset.fy === "analyze") api.post("/api/engine/analyze").then(() => toast("For You analysis started")).catch((err) => toast(err.message, true));
 });
@@ -2666,12 +3006,14 @@ async function applyMarks() {
   try {
     const m = await api.get("/api/marks");
     const rt = new Map(m.ratings.map(([id, val, at]) => [id, [val, at]])), fv = new Map(m.favs);
-    for (const v of S.videos) {
-      const r = rt.get(v.id);
-      v.rating = r ? r[0] : null; v.rating_at = r ? r[1] : null;
-      v.fav = fv.has(v.id) ? 1 : 0; v.fav_at = fv.has(v.id) ? fv.get(v.id) : null;
+    for (const slot of [modeSlot("theme"), modeSlot("amv")]) {
+      for (const v of slot.videos) {
+        const r = rt.get(v.id);
+        v.rating = r ? r[0] : null; v.rating_at = r ? r[1] : null;
+        v.fav = fv.has(v.id) ? 1 : 0; v.fav_at = fv.has(v.id) ? fv.get(v.id) : null;
+      }
+      slot.counts.favs = slot.videos.filter((v) => v.fav).length;
     }
-    S.counts.favs = S.videos.filter((v) => v.fav).length;
     S.counts.foryou = forYouCount(); updateCounts();
     if (isGridView()) render(true);
   } catch (e) { /* next poll */ }
@@ -2721,7 +3063,7 @@ async function poll() {
     } else if (st.media_version !== S.mediaVersion && S.videos.length && !document.hidden) {
       await applyMediaUpdates();
     }
-    if (!isGridView()) { S.counts = { ...st.counts, foryou: S.rec ? forYouCount() : 0 }; updateCounts(); }
+    if (!isGridView() && !isAmv()) { S.counts = { ...st.counts, foryou: S.rec ? forYouCount() : 0 }; updateCounts(); }
     S.offline = false;
   } catch (e) {
     // server busy, restarting or gone
@@ -2737,14 +3079,15 @@ async function applyMediaUpdates() {
   try {
     const d = await api.get("/api/media-updates?since=" + S.mediaTs);
     let changed = false;
+    const other = modeSlot(isAmv() ? "theme" : "amv");
     for (const [id, thumb, dur, w, h, tv] of d.videos) {
-      const v = S.byId.get(id); if (!v) continue;
+      const v = S.byId.get(id) || other.byId.get(id); if (!v) continue;
       if (v.thumb !== thumb || v.duration !== dur || v.tv !== tv) { v.thumb = thumb; v.duration = dur; v.width = w; v.height = h; v.tv = tv; changed = true; }
     }
     if (d.anime.length) {
       const ids = new Set(d.anime);
       for (const id of ids) { const a = S.animeById.get(id); if (a && !a.has_cover) { a.has_cover = 1; changed = true; } }
-      for (const v of S.videos) if (!v.has_cover && ids.has(v.anime_id)) { v.has_cover = 1; changed = true; }
+      for (const v of S.videos.concat(other.videos)) if (!v.has_cover && ids.has(v.anime_id)) { v.has_cover = 1; changed = true; }
     }
     S.mediaTs = d.now; S.mediaVersion = d.version;
     if (changed && isGridView()) refreshVisible();
@@ -2793,9 +3136,9 @@ const tabSort = (tab) => (TAB_SORT[tab] || [])[0];
 
 // the user's last choice in the sort menu: used on every page where it exists (remembered across restarts)
 S.userSort = (() => { try { return localStorage.getItem("kanade.sort") || ""; } catch (e) { return ""; } })();
-const BASE_SORTS = ["title", "year_desc", "year_asc", "added", "number"];
+const BASE_SORTS = ["title", "year_desc", "year_asc", "added", "number"], AMV_SORTS = ["title", "year_desc", "year_asc", "added", "community", "length"];
 const defaultSort = () => (S.view === "foryou" ? tabSort(S.fyTab) || "match" : "title");
-const sortAvailable = (s) => BASE_SORTS.includes(s) || (S.view === "foryou" && (s === "match" || s === tabSort(S.fyTab)));
+const sortAvailable = (s) => (isAmv() ? AMV_SORTS : BASE_SORTS).includes(s) || (S.view === "foryou" && (s === "match" || s === tabSort(S.fyTab)));
 /** Sort by the user's last choice where this page has it, else this page's default (a search keeps Relevance). */
 function applyUserSort() {
   if (S.q && S.sort === "relevance") return setSort("relevance");
@@ -2908,6 +3251,7 @@ scroller.addEventListener("wheel", (e) => {
   setCardSize(SIZE_STEPS.indexOf(S.size) + (e.deltaY < 0 ? 1 : -1));
 }, { passive: false });
 $("#backBtn").addEventListener("click", goBack);
+$("#modeSw").addEventListener("click", (e) => { const b = e.target.closest("[data-mode]"); if (b) setMode(b.dataset.mode); });
 $("#nav").addEventListener("click", (e) => {
   const a = e.target.closest("a[data-view]"); if (!a) return;
   S.history = [];
@@ -2928,7 +3272,7 @@ document.addEventListener("keydown", (e) => {
   const idx = S.focus != null ? S.flat.findIndex((v) => v.id === S.focus) : -1;
   if (e.key === "Enter" && S.focus != null) { e.preventDefault(); play(S.focus); return; }
   if ((e.key === "f" || e.key === "F") && S.focus != null) { const ids = S.sel.size ? [...S.sel] : [S.focus]; toggleFav(ids, !ids.every((i) => S.byId.get(i)?.fav)).then(() => openDetails(S.focus)); return; }
-  if ((e.key === "e" || e.key === "E") && S.focus != null) { openEditor(S.sel.size ? [...S.sel] : [S.focus]); return; }
+  if ((e.key === "e" || e.key === "E") && S.focus != null && !isAmv()) { openEditor(S.sel.size ? [...S.sel] : [S.focus]); return; }
   if ((e.key === "l" || e.key === "L" || e.key === "d" || e.key === "D") && S.focus != null && !e.ctrlKey) {
     const ids = S.sel.size ? [...S.sel] : [S.focus];
     const want = e.key.toLowerCase() === "l" ? 1 : -1;
@@ -2963,7 +3307,11 @@ async function openSeriesWindow(animeId) {
   S.counts = S.boot.counts;
   updateCounts();
   if (!S.boot.tools.ok) toast(S.boot.tools.help, true);
-  if (!S.settings.archive_root || !S.boot.root_exists) {
+  const wantAmv = (() => { try { return localStorage.getItem("kanade.mode") === "amv"; } catch (e) { return false; } })();
+  if (CHILD_WINDOW) { /* a series window shows openings */ }
+  else if (S.boot.amv_exists && (wantAmv || !S.boot.root_exists)) { S.mode = "amv"; S.fTab = "cats"; }
+  applyModeChrome();
+  if ((!S.settings.archive_root || !S.boot.root_exists) && !S.boot.amv_exists) {
     setView("all", { noHistory: true });
     openWelcome();
   } else {

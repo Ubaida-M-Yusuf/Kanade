@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import APP_NAME, __version__, activity, catalog, content, db, library, mallist, media, recommend, search
+from . import APP_NAME, __version__, activity, amv, catalog, content, db, library, mallist, media, recommend, search
 from .config import data_dir, resource_dir, settings
 from .jobs import manager
 from .net import HostDown
@@ -80,6 +80,7 @@ def videos_payload() -> bytes:
     def build():
         now = time.time()
         payload = {"cols": library.VIDEO_COLS, "rows": library.list_videos(), "counts": counts_cached(),
+                   "amv_cols": amv.AMV_COLS, "amv_rows": amv.list_amvs(), "amv_counts": amv.counts(),
                    "version": db.version("library"), "media_version": db.version("media"), "media_ts": now}
         return json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8")
     return _cached("videos", key, build)
@@ -115,11 +116,14 @@ def api_get(path: str, qs: dict):
                 "catalog": {"size": catalog.catalog_size(), "age_days": catalog.catalog_age_days()},
                 "data_dir": str(data_dir()), "status": manager().status(), "taste": recommend.engine_status(),
                 "mal": content.mal_status(), "mal_list": mallist.status(),
-                "root_exists": bool(settings().get("archive_root")) and os.path.isdir(settings().get("archive_root"))}
+                "root_exists": bool(settings().get("archive_root")) and os.path.isdir(settings().get("archive_root")),
+                "amv_exists": any(os.path.isdir(f) for f in [amv.folders()[0], *amv.folders()[1]] if f),
+                "taste_amv": recommend.engine_status("amv")}
     if path == "/api/videos":
         return RawJSON(videos_payload())
     if path == "/api/foryou":
-        return {**recommend.recommendations(), "status": recommend.engine_status(),
+        kind = "amv" if g("kind") == "amv" else "theme"
+        return {**recommend.recommendations(kind), "status": recommend.engine_status(kind),
                 "progress": manager().recs.as_dict()}
     if path == "/api/clipboard":
         from . import osutil
@@ -127,8 +131,8 @@ def api_get(path: str, qs: dict):
     if path == "/api/mal-list":
         return mallist.status()
     if path == "/api/foryou/history":
-        at = g("at")
-        return recommend.history_ranking(float(at)) if at else {"rows": recommend.history()}
+        at, kind = g("at"), ("amv" if g("kind") == "amv" else "theme")
+        return recommend.history_ranking(float(at), kind) if at else {"rows": recommend.history(kind)}
     if path == "/api/marks":
         # likes / dislikes and favourites only (small): lets another window catch up without reloading everything
         return {"version": db.version("fav"),
@@ -309,6 +313,7 @@ def api_post(path: str, body: dict):
         return {"ok": True, "accepted": n}
     if path == "/api/settings":
         before = settings().get("archive_root")
+        amv_before = (settings().get("amv_root"), list(settings().get("amv_taste_folders") or []), settings().get("amv_keywords"))
         mal_before = settings().get("mal_client_id")
         user_before = settings().get("mal_user")
         body = dict(body or {})
@@ -325,7 +330,8 @@ def api_post(path: str, body: dict):
             db.meta_set("mal_error", "")
             jm.start_mal()                    # new MyAnimeList client ID: start fetching right away
         db.bump("settings")
-        if settings().get("archive_root") != before and settings().get("archive_root"):
+        amv_after = (settings().get("amv_root"), list(settings().get("amv_taste_folders") or []), settings().get("amv_keywords"))
+        if (settings().get("archive_root") != before and settings().get("archive_root")) or amv_after != amv_before:
             jm.submit("scan")
         return {"ok": True, "settings": settings().as_dict(), "tools": media.tools_status()}
     if path == "/api/pick-folder":

@@ -75,16 +75,32 @@ def _row_values(path: str, root: str, size: int, mtime: float, fp: str | None):
     }
 
 
-def scan(root: str, progress=None, workers: int = 8, stop_event=None) -> dict:
+def _under(path: str, root: str) -> bool:
+    p, r = os.path.normcase(os.path.abspath(path)), os.path.normcase(os.path.abspath(root)).rstrip("\\/")
+    return p == r or p.startswith(r + os.sep)
+
+
+def scan(root: str, progress=None, workers: int = 8, stop_event=None, kind: str = "theme", accept=None,
+         only_scope: bool = False) -> dict:
+    """kind: which library the files belong to ('theme' openings / endings, 'amv' AMVs). Only records of that kind
+    are compared with the folder. only_scope: the folder is one of several of this kind (AMV folders): records
+    outside it are left alone. accept(filename) -> bool: skip files that don't belong (AMV names in liked folders);
+    records of files that no longer pass count as gone."""
     root = os.path.abspath(root)
     if not os.path.isdir(root):
         raise FileNotFoundError(f"Archive folder not found: {root}")
     t0 = time.time()
-    existing = {r["path"].lower(): r for r in db.q("SELECT id, path, size, mtime, fingerprint, missing FROM video")}
+    rows = db.q("SELECT id, path, size, mtime, fingerprint, missing FROM video WHERE kind=?", (kind,))
+    if only_scope:
+        rows = [r for r in rows if _under(r["path"], root)]
+    existing = {r["path"].lower(): r for r in rows}
     seen_ids: set[int] = set()
     new_files, changed = [], []
     count = 0
+    new_status = "pending" if kind == "theme" else "matched"   # only openings / endings are identified
     for path, size, mtime in walk(root):
+        if accept is not None and not accept(os.path.basename(path)):
+            continue
         count += 1
         r = existing.get(path.lower())
         if r is not None:
@@ -148,15 +164,15 @@ def scan(root: str, progress=None, workers: int = 8, stop_event=None) -> dict:
                 log.info("moved: %s -> %s", moved_from["path"], path)
                 continue
             cur = c.execute("""INSERT INTO video(path,rel_path,filename,folder,folder_year,folder_season,size,mtime,
-                               fingerprint,p_prefix,p_title,p_type,p_number,p_part,p_version,p_tags,date_added,status)
+                               fingerprint,p_prefix,p_title,p_type,p_number,p_part,p_version,p_tags,date_added,status,kind)
                                VALUES(:path,:rel_path,:filename,:folder,:folder_year,:folder_season,:size,:mtime,
                                :fingerprint,:p_prefix,:p_title,:p_type,:p_number,:p_part,:p_version,:p_tags,:now,
-                               'pending')""", {**vals, "now": now})
+                               :status,:kind)""", {**vals, "now": now, "status": new_status, "kind": kind})
             stats["new"] += 1
             touched.append(cur.lastrowid)
         for r, path, size, mtime in changed:
             c.execute("UPDATE video SET size=?, mtime=?, fingerprint=?, probe_state=0, thumb_state=0, "
-                      "status='pending', missing=0 WHERE id=?", (size, mtime, fps.get(path), r["id"]))
+                      "status=?, missing=0 WHERE id=?", (size, mtime, fps.get(path), new_status, r["id"]))
             touched.append(r["id"])
         # restored files (were missing, now seen again)
         was_missing = {r["id"] for r in existing.values() if r["missing"]}
@@ -169,10 +185,11 @@ def scan(root: str, progress=None, workers: int = 8, stop_event=None) -> dict:
                 c.execute("UPDATE video SET missing=1 WHERE id=?", (vid,))
                 stats["missing"] += 1
         # duplicates: same fingerprint at several present paths
-        c.execute("UPDATE video SET duplicate_of=NULL")
+        c.execute("UPDATE video SET duplicate_of=NULL WHERE kind=?", (kind,))
         c.execute("""UPDATE video SET duplicate_of=(SELECT MIN(v2.id) FROM video v2 WHERE v2.fingerprint=video.fingerprint
-                     AND v2.missing=0) WHERE missing=0 AND fingerprint IS NOT NULL AND id > (SELECT MIN(v2.id) FROM video v2
-                     WHERE v2.fingerprint=video.fingerprint AND v2.missing=0)""")
+                     AND v2.missing=0 AND v2.kind=video.kind) WHERE kind=? AND missing=0 AND fingerprint IS NOT NULL
+                     AND id > (SELECT MIN(v2.id) FROM video v2 WHERE v2.fingerprint=video.fingerprint AND v2.missing=0
+                     AND v2.kind=video.kind)""", (kind,))
     stats["touched"] = touched
     stats["seconds"] = round(time.time() - t0, 1)
     log.info("scan done: %s", {k: v for k, v in stats.items() if k != "touched"})

@@ -33,6 +33,21 @@ def body_for(row) -> str:
             parts += json.loads(row[col] or "[]")
         except (ValueError, IndexError, KeyError):
             pass
+    keys = row.keys()
+    if "kind" in keys and row["kind"] == "amv":           # AMVs: editor, anime used, categories, contest, type
+        parts = [row["title"], row["song_title"], row["artists"], row["filename"], row["amv_editor"], row["amv_contest"],
+                 row["type"], str(row["year"] or ""), "amv" if row["type"] != "AMV" else ""]
+        for col in ("amv_anime", "amv_categories"):
+            try:
+                parts += json.loads(row[col] or "[]")
+            except ValueError:
+                pass
+        if row["amv_id"]:
+            parts.append(f"amvnews{row['amv_id']}")
+        for title in (row["title"],):
+            if title:
+                parts.append(re.sub(r"[^0-9A-Za-z]+", "", unicodedata.normalize("NFKD", title)))
+        return " ".join(_clean(p) for p in parts if p)
     if row["p_prefix"]:
         parts.append(decamel(row["p_prefix"]))
         parts.append(row["p_prefix"].lower())

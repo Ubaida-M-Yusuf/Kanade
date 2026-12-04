@@ -24,7 +24,7 @@ def list_videos() -> list[list]:
                    year, folder, folder_season, fav, thumb_state, date_added, status, confidence, duration,
                    missing, has_override, season, anime_year, cover_path IS NOT NULL AS has_cover, fav_at, p_tags,
                    width, height, media_at, nsfw, rating, theme_id, rating_at
-                   FROM v_video WHERE missing=0""")
+                   FROM v_video WHERE missing=0 AND kind='theme'""")
     return [list(r) for r in rows]
 
 
@@ -38,7 +38,7 @@ def list_anime() -> list[dict]:
     rows = db.q("""WITH v AS (
                      SELECT anime_id, SUM(type='OP') AS ops, SUM(type='ED') AS eds, COUNT(*) AS videos,
                             SUM(fav) AS favs, MAX(date_added) AS added, GROUP_CONCAT(DISTINCT folder) AS folders
-                     FROM v_video WHERE missing=0 AND anime_id IS NOT NULL GROUP BY anime_id)
+                     FROM v_video WHERE missing=0 AND kind='theme' AND anime_id IS NOT NULL GROUP BY anime_id)
                    SELECT a.id, COALESCE(ao.title_romaji, a.title_mal, a.title_romaji) AS title,
                    COALESCE(ao.title_english, a.title_english) AS title_english,
                    COALESCE(ao.title_japanese, a.title_japanese) AS title_japanese,
@@ -283,13 +283,32 @@ def video_detail(video_id: int) -> dict | None:
         dup = db.q1("SELECT path FROM video WHERE id=?", (d["duplicate_of"],))
         d["duplicate_path"] = dup["path"] if dup else None
     d["duplicates"] = [x["path"] for x in db.q("SELECT path FROM video WHERE duplicate_of=?", (video_id,))]
+    if d.get("kind") == "amv":
+        for k in ("amv_categories", "amv_anime", "amv_anime_ids"):
+            try:
+                d[k] = json.loads(d.get(k) or "[]")
+            except ValueError:
+                d[k] = []
+        names = {r["id"]: r["title"] for r in db.q(
+            "SELECT a.id, COALESCE(ao.title_romaji, a.title_mal, a.title_romaji) AS title FROM anime a "
+            "LEFT JOIN anime_override ao ON ao.anime_id=a.id WHERE a.id IN (%s)" % ",".join("?" * len(d["amv_anime_ids"])),
+            d["amv_anime_ids"])} if d["amv_anime_ids"] else {}
+        d["amv_series"] = [{"id": i, "title": names.get(i)} for i in d["amv_anime_ids"] if names.get(i)]
+        if d.get("amv_twin"):
+            t = db.q1("SELECT path FROM video WHERE id=?", (d["amv_twin"],))
+            d["amv_twin_path"] = t["path"] if t else None
+        d["amv_liked_copies"] = [x["path"] for x in db.q(
+            "SELECT v.path FROM amv_meta m JOIN video v ON v.id=m.video_id WHERE m.twin_of=? AND v.missing=0", (video_id,))]
+        subs = os.path.splitext(d["path"])[0]
+        d["amv_subtitles"] = [e for e in (".srt", ".ass", ".ssa", ".vtt") if os.path.isfile(subs + e)] if not d["missing"] else []
     return d
 
 
 def counts() -> dict:
     r = db.q1("""SELECT COUNT(*) total, SUM(type='OP') ops, SUM(type='ED') eds, SUM(fav) favs,
-                 SUM(status='review') review, COUNT(DISTINCT anime_id) series FROM v_video WHERE missing=0""")
-    m = db.q1("SELECT COUNT(*) n FROM video WHERE missing=1")
+                 SUM(status='review') review, COUNT(DISTINCT anime_id) series FROM v_video
+                 WHERE missing=0 AND kind='theme'""")
+    m = db.q1("SELECT COUNT(*) n FROM video WHERE missing=1 AND kind='theme'")
     d = dict(r)
     d["missing"] = m["n"]
     return {k: (v or 0) for k, v in d.items()}

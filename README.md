@@ -26,6 +26,10 @@ Everything it creates (database, thumbnails, covers, cache, logs) lives in its o
   the whole library by it (sound, look and genre; runs locally on your GPU or CPU). Every song is also typed by its
   own sound as Intense, Energetic, Mellow or Calm. See
   [RECOMMENDATIONS.md](RECOMMENDATIONS.md).
+* **AMV library:** a second library for AMVs, MADs, MEPs and GMVs, one click away (**Openings | AMVs** in the
+  sidebar), with the same likes, favourites, filters and For You, plus amvnews data (editor, song, anime used,
+  categories, contest, community rating) and recommendations that weigh how well the editing follows the music.
+  See [AMVs](#amvs) below.
 * **Corrections that stick:** edit any title, song or assignment; your edits always win over automatic data.
 * **Offline first and private:** after the first setup it needs no internet; nothing about your library or
   taste leaves your computer.
@@ -65,6 +69,31 @@ anywhere.
   rated more songs, then *Back to latest*.
 * **Accurate:** in a held-out test on a real library, liked songs the model had never seen landed at the 97th
   percentile (median), and about 60 % of them in the top 5 %. Details in [RECOMMENDATIONS.md](RECOMMENDATIONS.md).
+
+## AMVs
+
+The **Openings | AMVs** switch at the top of the sidebar opens a second, separate library for AMVs and other fan
+edits (MAD, MEP, GMV, MMV, MMD). It has its own pages, filters, sort order, selection and For You; likes,
+favourites, playback, previews and copying work exactly as for openings. Set it up in *Settings ▸ AMVs*:
+
+* **AMV library folder:** every video in it is an AMV. When it holds an amvnews archive with its listing file
+  (`txt\logs_result.txt`), each AMV gets its title, editor, song and artist, the anime it uses, its categories
+  (Action, Drama, Romance, Comedy, Ecchi, Horror…), its section (main page, exam section, contest), the contest
+  name and the community rating. The anime are linked to the series catalogue, so the anime's genres, tags and
+  content marks work as filters too.
+* **Liked AMV folders:** folders of AMVs you love, from any drive. They can be mixed with other videos: only files
+  whose name marks them as an AMV are used (*Names that mark an AMV*: AMV, MAD, MEP, GMV, MMV, MMD, amvnews…,
+  editable). A liked file that is a copy of a library AMV (same amvnews number, or the same sound and picture) is
+  shown once, as the library copy; liked AMVs that aren't in the library appear in the library marked *Yours*.
+* **Filters:** type (AMV / MAD / MEP / GMV / MMV / MMD), year, anime used (*Anime…* box, or click an anime in the
+  details panel), *Filters ▸ Category*, *Section & contest*, *Anime genres* and *Anime tags*, *Content*, *My list*
+  (your MyAnimeList list, by the anime used) and *Rating & quality* (community rating, resolution).
+* **Sorting:** title, year, recently added, community rating, length; in For You also best match, date liked and
+  date disliked.
+* **For You for AMVs** learns from your liked AMV folders, likes and favourites. Besides the song (MERT, CLAP, song
+  type) and the look (SigLIP 2), every AMV is measured for **how well the editing follows the music**: scene cuts
+  and motion against the beats and accents of the song, over the whole video. See
+  [RECOMMENDATIONS.md](RECOMMENDATIONS.md#amvs).
 
 ## Requirements
 
@@ -294,14 +323,14 @@ Everything lives in **`%LOCALAPPDATA%\Kanade\`** on Windows, **`~/.local/share/K
 
 | Path | Contents |
 |---|---|
-| `config.json` | settings: archive root, VLC path, FFmpeg paths, Ollama URL/model, worker count, thumbnail width, sources |
+| `config.json` | settings: archive root, AMV folders and names, VLC path, FFmpeg paths, Ollama URL/model, worker count, thumbnail width, sources |
 | `library.db` | SQLite database (anime, themes, videos, favourites, corrections, AnimeThemes catalogue, FTS5 search index) |
 | `thumbs\` | video-frame thumbnails (WebP, ~480 px wide; the most attractive of 6 keyframes, see below) |
 | `covers\` | cached cover art (WebP) |
 | `cache\http\` | cached API responses |
 | `logs\kanade.log` | log file (rotating): network errors, unreadable videos and so on |
 | `webview\` | window storage |
-| `features.db` | For You: audio / visual embeddings, rankings, taste groups |
+| `features.db` | For You: audio / visual embeddings, editing measurements of AMVs, rankings, taste groups |
 | `engine\` | For You analysis engine: its own Python environment and the AI models (~8 GB) |
 
 Set the environment variable `KANADE_HOME` to use a different data folder. Delete `thumbs\` to regenerate
@@ -312,8 +341,11 @@ thumbnails, or `library.db` to rebuild the library from scratch (this loses favo
 * `anime`: AnimeThemes id, MAL id, AniList id, romaji / MAL / English / Japanese titles, synonyms, year, season,
   format, cover, source.
 * `theme`: anime, OP/ED, number, part, version, song title, artists, episodes.
-* `video`: theme, anime, path, filename, year folder, season folder, size, mtime, fingerprint, duration,
-  resolution, thumbnail, match source, confidence, status, suggestion, date added, missing flag, duplicate link.
+* `video`: library (`kind`: openings & endings or AMVs), theme, anime, path, filename, year folder, season folder,
+  size, mtime, fingerprint, duration, resolution, thumbnail, match source, confidence, status, suggestion, date
+  added, missing flag, duplicate link.
+* `amv_meta`: per AMV: amvnews number, title, editor, type, categories, anime used (names and linked series),
+  artist, song, community rating, year, section, contest, page, origin (library or liked folder) and twin link.
 * `favorite`, `rating` (like / dislike per video), `user_override` (per-video corrections), `anime_override`
   (per-series corrections).
 * `taste_match`: liked-folder files matched by name to library videos of the same opening (For You).
@@ -362,6 +394,7 @@ kanade/content.py     content marks: ecchi / 18+ / gore (AniList, Kitsu, AnimeTh
 kanade/activity.py    steps background work aside while a video plays
 kanade/recommend.py   For You engine install, supervision and results
 kanade/tastematch.py  matches liked-folder files to library videos by name
+kanade/amv.py         AMV library: name detection, amvnews listing, anime linking, scanning
 kanade/analyzer/      For You analysis engine and taste model (runs in its own Python environment)
 kanade/server.py      local HTTP API (127.0.0.1 only, per-session token)
 kanade/ui/            HTML / CSS / JS front end

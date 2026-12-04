@@ -831,3 +831,21 @@ select.fy-hist:hover { color: var(--text); border-color: rgba(255,255,255,.18); 
 .job .jretry { height: 22px; padding: 0 8px; font-size: 11.5px; }
 .job .icon-btn.jx { width: 22px; height: 22px; }
 .job .icon-btn.jx svg { width: 12px; height: 12px; }
+
+/* ---------------- AMV library */
+.modesw { margin: -6px 10px 10px; height: 34px; }
+.modesw button { flex: 1; }
+body.amv-mode .modesw button.on { background: linear-gradient(135deg, rgba(244,114,182,.35), rgba(167,139,250,.35)); }
+.badge.AMV { background: rgba(236,72,153,.9); }
+.badge.AMV.tMAD { background: rgba(245,158,11,.92); }
+.badge.AMV.tMEP { background: rgba(59,130,246,.92); }
+.badge.AMV.tGMV { background: rgba(34,197,94,.9); }
+.badge.AMV.tMMV, .badge.AMV.tMMD { background: rgba(14,165,233,.9); }
+.cstar { margin-left: 6px; font-size: 11px; font-weight: 700; color: #fde68a; white-space: nowrap; }
+.cflag.mine { color: #c7f9cc; background: rgba(34,197,94,.2); }
+.cflag.ct { color: #bfdbfe; background: rgba(59,130,246,.22); }
+.amvanime { display: flex; flex-wrap: wrap; gap: 6px; }
+.gpill.anime { border-color: rgba(244,114,182,.4); background: rgba(244,114,182,.1); color: #fbcfe8; }
+.gpill.anime:hover { background: rgba(244,114,182,.25); color: #fff; }
+.gpill.plain { cursor: default; border-color: var(--line-2); background: transparent; color: var(--text-2); font-weight: 500; }
+#s_amvkw { width: 100%; resize: vertical; font: inherit; font-size: 13px; color: var(--text); background: var(--surface); border: 1px solid var(--line-2); border-radius: 10px; padding: 8px 10px; }

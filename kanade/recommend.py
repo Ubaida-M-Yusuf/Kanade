@@ -98,7 +98,7 @@ def _hub_mb() -> float:
 
 def has_taste() -> bool:
     """Something to learn from: liked folders, or favourites / likes (when they count)."""
-    if taste_folders():
+    if taste_folders() or settings().get("amv_taste_folders"):
         return True
     from . import db
     if settings().get("taste_use_favorites", True) and db.q1("SELECT 1 FROM favorite LIMIT 1"):
@@ -175,8 +175,10 @@ def features_db():
     return sqlite3.connect(p, timeout=10)
 
 
-def engine_status() -> dict:
+def engine_status(kind: str = "theme") -> dict:
     """Status written by the analysis process (phase, done/total…), plus readiness info."""
+    if kind == "amv":
+        return amv_engine_status()
     st = {}
     con = features_db()
     if con is not None:
@@ -204,6 +206,42 @@ def engine_status() -> dict:
     return st
 
 
+def _meta_value(key: str):
+    con = features_db()
+    if con is None:
+        return None
+    try:
+        r = con.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return r[0] if r else None
+    except sqlite3.Error:
+        return None
+    finally:
+        con.close()
+
+
+def amv_engine_status() -> dict:
+    """The AMV side: how many AMVs are analysed, what the model learned and how well it checks out."""
+    from . import amv
+    st = {"engine_ready": engine_ready(), "folders": amv.folders()[1], "root": amv.folders()[0]}
+    con = features_db()
+    if con is None:
+        return st
+    try:
+        row = con.execute("SELECT value FROM meta WHERE key='status'").fetchone()
+        st.update(json.loads(row[0]) if row else {})
+        for k in ("amv_rank_at", "amv_taste_count", "amv_rank_summary"):
+            r = con.execute("SELECT value FROM meta WHERE key=?", (k,)).fetchone()
+            if r:
+                st[k.replace("amv_", "")] = json.loads(r[0]) if k == "amv_rank_summary" else r[0]
+        st["taste_count"] = int(st.get("taste_count") or 0)
+        st["analysed"] = con.execute("SELECT COUNT(*) FROM feat WHERE kind='amv' AND audio IS NOT NULL").fetchone()[0]
+    except (sqlite3.Error, ValueError):
+        pass
+    finally:
+        con.close()
+    return st
+
+
 def group_key(members: list) -> str:
     """A stable identity for a taste group: its three most typical liked videos."""
     return " | ".join(members[:3])
@@ -219,8 +257,10 @@ def _named(groups: list) -> list:
     return out
 
 
-def recommendations() -> dict:
+def recommendations(kind: str = "theme") -> dict:
     """{rank_at, rows: [[video_id, audio_pct, mix_pct, why_audio, why_visual], ...]} (cached until re-ranked)."""
+    if kind == "amv":
+        return amv_recommendations()
     con = features_db()
     if con is None:
         return {"rank_at": None, "rows": []}
@@ -246,6 +286,41 @@ def recommendations() -> dict:
         con.close()
 
 
+_amv_cache = {"rank_at": None}
+
+
+def amv_recommendations() -> dict:
+    """AMV For You: rows [id, song+editing %, everything %, why, why, ga, gm, liked, quality %, sync %]."""
+    con = features_db()
+    if con is None:
+        return {"rank_at": None, "rows": []}
+    try:
+        rk = con.execute("SELECT value FROM meta WHERE key='amv_rank_at'").fetchone()
+        rank_at = rk[0] if rk else None
+        if not rank_at or not con.execute("SELECT 1 FROM sqlite_master WHERE name='rec_amv'").fetchone():
+            return {"rank_at": None, "rows": []}
+        with _clock:
+            if rank_at == _amv_cache["rank_at"]:
+                return {"rank_at": rank_at, "rows": _amv_cache["rows"], "groups": _named(_amv_cache["groups"])}
+        rows = [list(r) for r in con.execute(
+            "SELECT video_id, audio, mix, why_audio, why_visual, ga, gm, liked, quality, sync FROM rec_amv")]
+        groups = [{"id": i, "name": n, "size": z, "members": json.loads(m or "[]")}
+                  for i, n, z, m in con.execute("SELECT id, name, size, members FROM taste_group_amv ORDER BY id")]
+        twins = [(a, b) for a, b in con.execute("SELECT mine, lib FROM amv_twin")]
+    except sqlite3.Error:
+        return {"rank_at": None, "rows": []}
+    finally:
+        con.close()
+    from . import amv
+    try:
+        amv.set_sound_twins(twins)            # liked files found to be a library AMV: shown once
+    except Exception:
+        log.exception("AMV twins")
+    with _clock:
+        _amv_cache.update(rank_at=rank_at, rows=rows, groups=groups)
+    return {"rank_at": rank_at, "rows": rows, "groups": _named(groups)}
+
+
 def open_loose_file(path: str, action: str):
     """Play, or show in its folder, a liked-folder file that has no copy in the library. Only files the last
     ranking listed are accepted (the app never opens arbitrary paths for the page)."""
@@ -262,30 +337,32 @@ def open_loose_file(path: str, action: str):
         library.play_path(path)
 
 
-def history() -> list:
+def history(kind: str = "theme") -> list:
     """Earlier rankings, newest first: [{at, liked, disliked, note}] (the newest is the current one)."""
     con = features_db()
     if con is None:
         return []
+    table = "rec_history_amv" if kind == "amv" else "rec_history"
     try:
-        if not con.execute("SELECT 1 FROM sqlite_master WHERE name='rec_history'").fetchone():
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone():
             return []
         return [{"at": at, "liked": lk, "disliked": dl, "note": note} for at, lk, dl, note in
-                con.execute("SELECT at, liked, disliked, note FROM rec_history ORDER BY at DESC")]
+                con.execute(f"SELECT at, liked, disliked, note FROM {table} ORDER BY at DESC")]
     except sqlite3.Error:
         return []
     finally:
         con.close()
 
 
-def history_ranking(at: float) -> dict:
+def history_ranking(at: float, kind: str = "theme") -> dict:
     """One earlier ranking: {at, rows: [[video_id, audio_pct, mix_pct], ...]}."""
     from array import array
     con = features_db()
     if con is None:
         return {"at": at, "rows": []}
+    table = "rec_history_amv" if kind == "amv" else "rec_history"
     try:
-        r = con.execute("SELECT ids, audio, mix FROM rec_history WHERE abs(at-?)<0.001", (float(at),)).fetchone()
+        r = con.execute(f"SELECT ids, audio, mix FROM {table} WHERE abs(at-?)<0.001", (float(at),)).fetchone()
     except sqlite3.Error:
         r = None
     finally:
@@ -530,7 +607,7 @@ class EngineRunner:
             cmd.append("--rank-only")
         stop_poll = threading.Event()
         from . import db
-        seen = {"rank_at": engine_status().get("rank_at"), "thumbs": 0.0}
+        seen = {"rank_at": engine_status().get("rank_at"), "thumbs": 0.0, "amv": _meta_value("amv_rank_at")}
 
         def poll():
             while not stop_poll.wait(1.0):
@@ -538,8 +615,9 @@ class EngineRunner:
                 if st.get("phase"):
                     p.set(phase=f"For You: {st['phase']}", done=st.get("done", 0), total=st.get("total", 0),
                           current=st.get("current", ""))
-                if st.get("rank_at") != seen["rank_at"]:          # new results (the UI shows them on its next visit)
-                    seen["rank_at"] = st.get("rank_at")
+                amv_at = _meta_value("amv_rank_at")
+                if st.get("rank_at") != seen["rank_at"] or amv_at != seen.get("amv"):   # new results (the UI shows
+                    seen["rank_at"], seen["amv"] = st.get("rank_at"), amv_at             # them on its next visit)
                     db.bump("recs")
         t = threading.Thread(target=poll, daemon=True)
         t.start()

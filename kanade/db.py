@@ -178,6 +178,32 @@ CREATE TABLE IF NOT EXISTS cat_video(
 CREATE INDEX IF NOT EXISTS cat_video_b ON cat_video(basename_l);
 CREATE INDEX IF NOT EXISTS cat_video_p ON cat_video(prefix_l);
 
+-- AMVs (anime music videos: AMV / MAD / MEP / GMV...): one row per AMV video (video.kind = 'amv'). Filled from
+-- the archive's own listing when it has one (amvnews.ru archives ship txt/logs_result.txt), else from the file name.
+CREATE TABLE IF NOT EXISTS amv_meta(
+    video_id   INTEGER PRIMARY KEY REFERENCES video(id) ON DELETE CASCADE,
+    amvnews_id INTEGER,                -- id on amvnews.ru (when known)
+    title      TEXT,
+    editor     TEXT,                   -- who made it
+    amv_type   TEXT NOT NULL DEFAULT 'AMV',   -- AMV | MAD | MEP | GMV | MMV | MMD
+    categories TEXT NOT NULL DEFAULT '[]',    -- JSON: Action, Drama, Romance...
+    anime      TEXT NOT NULL DEFAULT '[]',    -- JSON: names of the anime used
+    anime_ids  TEXT NOT NULL DEFAULT '[]',    -- JSON: those of them found in the library (anime.id)
+    artist     TEXT,
+    song       TEXT,
+    community  REAL,                   -- community rating (amvnews: 0-5)
+    year       INTEGER,
+    date       TEXT,
+    section    TEXT,                   -- main | exam | contest | mine | other
+    contest    TEXT,
+    page       TEXT,                   -- web page of the AMV
+    origin     TEXT NOT NULL DEFAULT 'library',   -- library (AMV folder) | mine (liked AMV folders)
+    twin_of    INTEGER,                -- a liked file that is the same AMV as this library video
+    meta_v     INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS amv_meta_twin ON amv_meta(twin_of);
+CREATE INDEX IF NOT EXISTS amv_meta_nid ON amv_meta(amvnews_id);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS video_fts USING fts5(
     body, tokenize = "unicode61 remove_diacritics 2", prefix = '2 3'
 );
@@ -188,21 +214,21 @@ VIEW_SQL = r"""
 -- Effective (override-applied) view of every video, used by the UI and search.
 CREATE VIEW v_video AS
 SELECT
-    v.id, v.path, v.rel_path, v.filename, v.folder, v.folder_year, v.folder_season,
+    v.id, v.kind, v.path, v.rel_path, v.filename, v.folder, v.folder_year, v.folder_season,
     v.size, v.mtime, v.duration, v.width, v.height, v.thumb_state, v.thumb_path,
     v.match_source, v.confidence, v.status, v.suggestion, v.date_added, v.missing, v.duplicate_of,
     v.p_prefix, v.p_title, v.p_tags, v.theme_id, CAST(v.media_at AS INTEGER) AS media_at, v.nsfw AS nsfw,
     a.suggestive AS suggestive, a.explicit AS explicit, a.dark AS dark, a.content AS content,
     a.id AS anime_id,
-    COALESCE(o.type, t.type, v.p_type) AS type,
+    CASE WHEN v.kind='amv' THEN m.amv_type ELSE COALESCE(o.type, t.type, v.p_type) END AS type,
     COALESCE(o.number, t.number, v.p_number, 1) AS number,
     COALESCE(t.part, v.p_part, '') AS part,
     COALESCE(o.version, t.version, v.p_version, 1) AS version,
-    COALESCE(o.song_title, t.song_title) AS song_title,
-    COALESCE(o.artists, t.artists) AS artists,
+    CASE WHEN v.kind='amv' THEN m.song ELSE COALESCE(o.song_title, t.song_title) END AS song_title,
+    CASE WHEN v.kind='amv' THEN m.artist ELSE COALESCE(o.artists, t.artists) END AS artists,
     t.episodes AS episodes,
-    COALESCE(o.year, v.folder_year, ao.year, a.year) AS year,
-    COALESCE(ao.title_romaji, a.title_mal, a.title_romaji, v.p_title) AS title,
+    CASE WHEN v.kind='amv' THEN m.year ELSE COALESCE(o.year, v.folder_year, ao.year, a.year) END AS year,
+    CASE WHEN v.kind='amv' THEN COALESCE(m.title, v.filename) ELSE COALESCE(ao.title_romaji, a.title_mal, a.title_romaji, v.p_title) END AS title,
     COALESCE(ao.title_english, a.title_english) AS title_english,
     COALESCE(ao.title_japanese, a.title_japanese) AS title_japanese,
     COALESCE(ao.season, a.season) AS season,
@@ -213,14 +239,18 @@ SELECT
     f.added_at AS fav_at,
     COALESCE(rt.value, 0) AS rating,
     rt.at AS rating_at,
-    (o.video_id IS NOT NULL) AS has_override
+    (o.video_id IS NOT NULL) AS has_override,
+    m.amvnews_id AS amv_id, m.editor AS amv_editor, m.categories AS amv_categories, m.anime AS amv_anime,
+    m.anime_ids AS amv_anime_ids, m.community AS amv_community, m.section AS amv_section, m.contest AS amv_contest,
+    m.page AS amv_page, m.origin AS amv_origin, m.twin_of AS amv_twin, m.date AS amv_date
 FROM video v
 LEFT JOIN user_override o ON o.video_id = v.id
 LEFT JOIN anime a ON a.id = COALESCE(o.anime_id, v.anime_id)
 LEFT JOIN anime_override ao ON ao.anime_id = a.id
 LEFT JOIN theme t ON t.id = v.theme_id
 LEFT JOIN favorite f ON f.video_id = v.id
-LEFT JOIN rating rt ON rt.video_id = v.id;
+LEFT JOIN rating rt ON rt.video_id = v.id
+LEFT JOIN amv_meta m ON m.video_id = v.id;
 """
 
 _local = threading.local()
@@ -281,6 +311,8 @@ def _migrate(conn):
         conn.execute("ALTER TABLE video ADD COLUMN media_at REAL NOT NULL DEFAULT 0")
     if "nsfw" not in cols:        # AnimeThemes marks this opening/ending video itself as NSFW
         conn.execute("ALTER TABLE video ADD COLUMN nsfw INTEGER NOT NULL DEFAULT 0")
+    if "kind" not in cols:        # 'theme' (opening / ending) | 'amv' (anime music video)
+        conn.execute("ALTER TABLE video ADD COLUMN kind TEXT NOT NULL DEFAULT 'theme'")
     if "thumb_algo" not in cols:  # which frame-selection method produced the thumbnail
         conn.execute("ALTER TABLE video ADD COLUMN thumb_algo INTEGER NOT NULL DEFAULT 1")
     cols = {r[1] for r in conn.execute("PRAGMA table_info(anime)")}
@@ -306,6 +338,7 @@ def _migrate(conn):
         conn.execute("ALTER TABLE anime ADD COLUMN relations TEXT NOT NULL DEFAULT '{}'")
         conn.execute("ALTER TABLE anime ADD COLUMN relations_at REAL NOT NULL DEFAULT 0")
     conn.execute("CREATE INDEX IF NOT EXISTS video_media_at ON video(media_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS video_kind ON video(kind)")
     conn.execute("CREATE INDEX IF NOT EXISTS video_dup ON video(duplicate_of)")
     conn.execute("CREATE INDEX IF NOT EXISTS anime_cover_at ON anime(cover_at)")
 

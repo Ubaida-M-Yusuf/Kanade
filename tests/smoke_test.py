@@ -63,6 +63,29 @@ def main():
     check("thumbnail written", bool(thumb) and os.path.getsize(thumb) > 1000, str(thumb))
     check("background command", osutil.background(["ffmpeg"])[-1] == "ffmpeg")
 
+    # AMV library: every video in the library folder; only AMV-named files from a mixed liked folder
+    from kanade import amv
+    acc = amv.name_matcher(amv.keyword_list())
+    check("AMV names recognised", acc("Editor - Song [AMV].mp4") and acc("Kimi no Na wa MAD.mkv") and acc("12345.Ed-Song.amvnews.ru.mp4"),
+          "AMV / MAD / amvnews")
+    check("other names skipped", not acc("Some vlog 2019.mp4") and not acc("Madagascar trailer.mp4") and not acc("Gamvideo.mp4"))
+    amv_root, liked = TMP / "amvlib", TMP / "liked"
+    (amv_root / "2016").mkdir(parents=True)
+    shutil.copy(video, amv_root / "2016" / "Someone-Song.mp4")
+    liked.mkdir()
+    shutil.copy(video, liked / "Editor - Song [AMV].mp4")
+    shutil.copy(video, liked / "holiday clip.mp4")
+    config.settings().update({"amv_root": str(amv_root), "amv_taste_folders": [str(liked)]})
+    st = amv.scan(None)
+    kinds = {k: n for k, n in db.q("SELECT kind, COUNT(*) FROM video GROUP BY kind")}
+    check("AMV scan: library + AMV-named liked file only", kinds.get("amv") == 2 and kinds.get("theme") == 1, str(kinds))
+    rows = amv.list_amvs()
+    check("AMV list has origin and year", sorted((r[amv.AMV_COLS.index("origin")], r[amv.AMV_COLS.index("year")]) for r in rows)
+          == [("library", 2016), ("mine", None)], str(rows)[:300])
+    again = scanner.scan(str(ARCHIVE))
+    check("openings rescan leaves AMVs alone", db.q1("SELECT COUNT(*) n FROM video WHERE kind='amv' AND missing=0")["n"] == 2,
+          json.dumps(again, default=str)[:200])
+
     # local server, API and single instance
     port = 8799
     env = dict(os.environ, KANADE_HOME=str(TMP / "home2"))
@@ -83,7 +106,8 @@ def main():
         def get(path):
             req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers={"X-Kanade-Token": tok.group(1)})
             return json.loads(urllib.request.urlopen(req, timeout=20).read())
-        for path in ("/api/bootstrap", "/api/status", "/api/engine/info", "/api/videos", "/api/foryou"):
+        for path in ("/api/bootstrap", "/api/status", "/api/engine/info", "/api/videos", "/api/foryou", "/api/foryou?kind=amv",
+                     "/api/foryou/history?kind=amv"):
             try:
                 get(path)
                 check("GET " + path, True)

@@ -158,7 +158,8 @@ def load(features_db: sqlite3.Connection, library_db: sqlite3.Connection, model_
     artists = {}
     for vid, aid, typ, num, part, title, year, ayear, fmt, genres, tags, arts in library_db.execute(
             "SELECT v.id, v.anime_id, v.type, v.number, v.part, v.title, v.year, v.anime_year, a.format, "
-            "v.anime_genres, v.anime_tags, v.artists FROM v_video v LEFT JOIN anime a ON a.id=v.anime_id WHERE v.missing=0"):
+            "v.anime_genres, v.anime_tags, v.artists FROM v_video v LEFT JOIN anime a ON a.id=v.anime_id WHERE v.missing=0"
+            + (" AND v.kind='theme'" if "kind" in {r[1] for r in library_db.execute("PRAGMA table_info(video)")} else "")):
         meta[vid] = (aid, typ, num, part, title, ayear or year, fmt, genres, tags)
         artists[vid] = arts
     lib = [r for r in lib if int(r[1]) in meta]

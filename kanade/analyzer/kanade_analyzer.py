@@ -52,6 +52,7 @@ WIN_S = 10.0
 FRAME_POS = (0.16, 0.28, 0.40, 0.52, 0.64, 0.76)      # = media.CANDIDATES in the app
 THUMB_ALGO = 2                                         # = media.THUMB_ALGO in the app
 FRAME_WORKERS = 5
+THEMES_ONLY = "AND v.kind='theme'"                     # the openings / endings For You (AMVs: amv_engine.py)
 NO_WINDOW = (0x08000000 | 0x00004000) if sys.platform == "win32" else 0   # no console, below-normal priority
 
 SCHEMA = """
@@ -614,7 +615,7 @@ def pending_items(eng: Engine):
             f"SELECT v.id, v.path, v.size, v.mtime, (v.thumb_state=1 AND {algo}<{THUMB_ALGO}), v.duration, "
             "COALESCE(ao.title_romaji, a.title_romaji, v.filename), v.folder FROM video v "
             "LEFT JOIN anime a ON a.id=v.anime_id LEFT JOIN anime_override ao ON ao.anime_id=a.id "
-            "WHERE v.missing=0 ORDER BY v.folder_year DESC, v.path"):
+            f"WHERE v.missing=0 {THEMES_ONLY if 'kind' in tcols else ''} ORDER BY v.folder_year DESC, v.path"):
         fp = f"{size}:{int(mtime or 0)}"
         item = ("lib", str(vid), fp, path, bool(upgrade), dur, title)   # 5th: thumbnail due an upgrade
         if done.get(("lib", str(vid))) != (fp, MODEL_TAG):
@@ -1036,6 +1037,17 @@ def main():
             eng.set_status(force=True, state="idle", phase="", current="", error=None)
             return
         rank(eng)
+        # AMVs: their own analysis (whole video: editing vs music) and their own For You
+        import amv_engine
+        me = sys.modules[__name__]
+        if not args.rank_only:
+            amv_engine.analyse(eng, me, [None])
+        if eng.should_stop():
+            print("stopped: progress saved, analysis continues next time", flush=True)
+            eng.set_status(force=True, state="idle", phase="", current="", error=None)
+            return
+        eng.set_status(force=True, phase="Learning your AMV taste")
+        amv_engine.rank(eng, me)
         eng.set_status(force=True, state="idle", phase="", current="", error=None)
     except Exception as e:
         traceback.print_exc()
