@@ -186,10 +186,12 @@ def scan(root: str, progress=None, workers: int = 8, stop_event=None, kind: str 
                 stats["missing"] += 1
         # duplicates: same fingerprint at several present paths
         c.execute("UPDATE video SET duplicate_of=NULL WHERE kind=?", (kind,))
+        # "+v2.kind": look copies up by fingerprint, never through the (unselective) kind index, which made this
+        # quadratic (minutes instead of a second on 20,000 videos)
         c.execute("""UPDATE video SET duplicate_of=(SELECT MIN(v2.id) FROM video v2 WHERE v2.fingerprint=video.fingerprint
-                     AND v2.missing=0 AND v2.kind=video.kind) WHERE kind=? AND missing=0 AND fingerprint IS NOT NULL
+                     AND v2.missing=0 AND +v2.kind=video.kind) WHERE kind=? AND missing=0 AND fingerprint IS NOT NULL
                      AND id > (SELECT MIN(v2.id) FROM video v2 WHERE v2.fingerprint=video.fingerprint AND v2.missing=0
-                     AND v2.kind=video.kind)""", (kind,))
+                     AND +v2.kind=video.kind)""", (kind,))
     stats["touched"] = touched
     stats["seconds"] = round(time.time() - t0, 1)
     log.info("scan done: %s", {k: v for k, v in stats.items() if k != "touched"})
