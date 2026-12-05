@@ -364,6 +364,7 @@ def scan(progress=None, workers: int = 4, stop_event=None) -> dict:
     touched: list[int] = []
     stats = {"total": 0, "new": 0, "missing": 0}
     scopes = []
+    last_id = (db.q1("SELECT MAX(id) m FROM video") or {"m": 0})["m"] or 0
     if root and os.path.isdir(root):
         s = scanner.scan(root, progress, workers=workers, stop_event=stop_event, kind="amv", only_scope=True)
         scopes.append(root)
@@ -386,12 +387,52 @@ def scan(progress=None, workers: int = 4, stop_event=None) -> dict:
         with db.tx() as c:
             c.executemany("UPDATE video SET missing=1 WHERE id=?", [(i,) for i in gone])
         stats["missing"] += len(gone)
+    joined = join_moves(last_id)
+    if joined:
+        stats["new"] -= len(joined)
+        stats["missing"] -= len(joined)
+        stats["moved"] = len(joined)
+        touched = [i for i in touched if i not in joined.values()] + list(joined)
+    # renamed or moved files: describe them again (a title read from the file name, from my folders or not)
+    if touched:
+        with db.tx() as c:
+            c.executemany("UPDATE amv_meta SET meta_v=0 WHERE video_id=?", [(i,) for i in touched])
     n = describe_all(root, liked)
     touched = sorted(set(touched) | set(n))
     if touched or gone:
         db.bump_library_version()
     stats["touched"] = touched
     return stats
+
+
+_PLACE = ("path", "rel_path", "filename", "folder", "folder_year", "folder_season", "size", "mtime", "p_prefix",
+          "p_title", "p_type", "p_number", "p_part", "p_version", "p_tags")
+
+
+def join_moves(last_id: int) -> dict[int, int]:
+    """Each AMV folder is scanned on its own, so a file moved from one to another (between liked folders, or between
+    the AMV folder and a liked folder) first looks like a file that went missing plus a new one. Join them: the old
+    record (likes, favourites, plays, its analysis) moves to the new place and the new record goes.
+    last_id: highest video id before this scan. Returns {old id: removed new id}."""
+    rows = db.q("""SELECT n.id AS new_id, (SELECT o.id FROM video o WHERE o.kind='amv' AND o.missing=1
+                   AND o.fingerprint=n.fingerprint ORDER BY o.id DESC LIMIT 1) AS old_id
+                   FROM video n WHERE n.kind='amv' AND n.missing=0 AND n.id>? AND n.fingerprint IS NOT NULL
+                   ORDER BY n.id""", (last_id,))
+    joined: dict[int, int] = {}
+    with db.tx() as c:
+        for r in rows:
+            old, new = r["old_id"], r["new_id"]
+            if old is None or old in joined:
+                continue
+            place = c.execute(f"SELECT {', '.join(_PLACE)} FROM video WHERE id=?", (new,)).fetchone()
+            c.execute("DELETE FROM video WHERE id=?", (new,))          # first: the path is unique
+            c.execute(f"UPDATE video SET {', '.join(k + '=?' for k in _PLACE)}, missing=0 WHERE id=?",
+                      (*tuple(place), old))
+            joined[old] = new
+            log.info("moved: %s -> %s", old, place[0])
+        if joined:
+            scanner.mark_duplicates(c, "amv")
+    return joined
 
 
 def _origin(path: str, root: str, liked: list[str]) -> str:

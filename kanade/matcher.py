@@ -341,6 +341,37 @@ def apply_result(c, video, res: dict):
     return anime_id
 
 
+def rematch_renamed(ids: list[int], stop_event=None) -> int:
+    """Openings / endings whose file was renamed (same content, new name): the new name may be a correction, so
+    identify them again. The new result is kept only when it is a confident match, or when the video wasn't
+    identified before; a tidied-up name that no longer says much keeps the old identification. Manual assignments
+    are never touched, and nothing changes when the online sources can't be reached. Returns how many changed."""
+    from . import search  # local import to avoid a cycle
+    if not ids:
+        return 0
+    rows = db.q(f"SELECT v.* FROM video v LEFT JOIN user_override o ON o.video_id=v.id WHERE v.id IN "
+                f"({','.join('?' * len(ids))}) AND v.kind='theme' AND v.missing=0 AND o.anime_id IS NULL", ids)
+    index()
+    changed = []
+    for v in rows:
+        if stop_event is not None and stop_event.is_set():
+            break
+        try:
+            res = match_one(v, online=True)
+        except Exception:
+            log.exception("matching failed for %s", v["filename"])
+            continue
+        if res.get("deferred") or not (res["status"] == "matched" or v["status"] != "matched"):
+            continue
+        with db.tx() as c:
+            apply_result(c, v, res)
+        changed.append(v["id"])
+    if changed:
+        search.reindex(changed)
+        log.info("renamed files identified again: %s", len(changed))
+    return len(changed)
+
+
 def match_pending(progress=None, only_ids: list[int] | None = None, stop_event=None, after_offline=None) -> dict:
     """Match all pending videos (or the given ids). Manual assignments are skipped."""
     from . import search  # local import to avoid a cycle

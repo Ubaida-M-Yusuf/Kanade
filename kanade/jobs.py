@@ -367,6 +367,7 @@ class JobManager:
             stats = scanner.scan(root, lambda d, t, m: p.set(done=d, total=t, current=m),
                                  workers=int(settings().get("workers") or 4), stop_event=self._stop)
             touched = stats.pop("touched", [])
+            renamed = stats.pop("renamed", [])
             self.last_scan = {**stats, "at": time.time()}
             db.bump_library_version()
             self.wake_thumbs()  # thumbnails don't need identification: start them right away
@@ -375,6 +376,9 @@ class JobManager:
                                                                "AND kind='theme' LIMIT 1"):
                 self._ensure_catalog()
             self._match(None)
+            if renamed:
+                p.set(phase="Identifying renamed videos", done=0, total=len(renamed), current="")
+                matcher.rematch_renamed(renamed, stop_event=self._stop)
             if touched:
                 search.reindex(touched)
         # AMVs (after the openings: the anime an AMV uses are linked to the series identified above)

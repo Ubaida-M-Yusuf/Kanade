@@ -310,8 +310,16 @@ Kanade runs an incremental scan at every start (or via *Settings ▸ Rescan libr
 
 * unchanged files (same path, size and modification time) are skipped;
 * new or changed files are fingerprinted (size + SHA-1 of the first and last 64 KiB), probed and matched;
-* a file that moved or was renamed keeps its record, favourite and corrections (matched by fingerprint);
-* files that disappeared are flagged *missing* and hidden, never deleted;
+* a file that moved or was renamed keeps its record, favourite and corrections (matched by fingerprint); for AMVs
+  this includes moves between the AMV folder and the liked AMV folders, and a renamed AMV gets its new title;
+* a renamed opening / ending is identified again, since a new name may be a correction: the new result is kept when
+  it is a confident match (or the video wasn't identified before); otherwise the old identification stays. Manual
+  corrections always win;
+* liked folders (openings and AMVs) are followed the same way: added files teach For You, removed ones stop
+  counting, and a renamed or moved liked file keeps its analysis instead of being analysed again;
+* files that disappeared are flagged *missing* and hidden, never deleted; a file that comes back gets its old
+  record (likes, favourites) again;
+* a liked AMV renamed so that its name no longer marks it as an AMV leaves the AMV library like a removed file;
 * identical copies at several paths are linked as duplicates.
 
 ---

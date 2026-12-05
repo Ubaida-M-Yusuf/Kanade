@@ -82,9 +82,49 @@ def main():
     rows = amv.list_amvs()
     check("AMV list has origin and year", sorted((r[amv.AMV_COLS.index("origin")], r[amv.AMV_COLS.index("year")]) for r in rows)
           == [("library", 2016), ("mine", None)], str(rows)[:300])
+    # a liked AMV moved to another liked folder and renamed: the same record (and its favourite) follows it
+    mine = db.q1("SELECT v.id FROM video v JOIN amv_meta m ON m.video_id=v.id WHERE m.origin='mine'")["id"]
+    with db.tx() as c:
+        c.execute("INSERT INTO favorite(video_id, added_at) VALUES(?, 0)", (mine,))
+    liked2 = TMP / "liked2"
+    liked2.mkdir()
+    shutil.move(str(liked / "Editor - Song [AMV].mp4"), str(liked2 / "Editor - Other Song [AMV].mp4"))
+    config.settings().update({"amv_taste_folders": [str(liked), str(liked2)]})
+    st = amv.scan(None)
+    moved = db.q1("SELECT v.id, v.path, v.missing, m.title FROM video v JOIN amv_meta m ON m.video_id=v.id "
+                  "WHERE v.path LIKE '%Other Song%'")
+    check("AMV moved between folders keeps its record",
+          moved is not None and moved["id"] == mine and moved["missing"] == 0 and st.get("moved") == 1
+          and db.q1("SELECT 1 FROM favorite WHERE video_id=?", (mine,)) is not None
+          and db.q1("SELECT COUNT(*) n FROM video WHERE kind='amv'")["n"] == 2,
+          json.dumps({**(dict(moved) if moved else {}), **{k: v for k, v in st.items() if k != "touched"}}, default=str)[:300])
+    check("renamed AMV gets its new title", moved is not None and "Other Song" in (moved["title"] or ""), str(moved and moved["title"]))
     again = scanner.scan(str(ARCHIVE))
     check("openings rescan leaves AMVs alone", db.q1("SELECT COUNT(*) n FROM video WHERE kind='amv' AND missing=0")["n"] == 2,
           json.dumps(again, default=str)[:200])
+
+    # a renamed opening keeps its record; it is identified again, but a weaker result never replaces a match
+    from kanade import matcher
+    op = db.q1("SELECT id FROM video WHERE kind='theme'")["id"]
+    shutil.move(str(video), str(video.with_name("ShingekiNoKyojin-OP2.webm")))
+    ren = scanner.scan(str(ARCHIVE))
+    check("renamed opening keeps its record", ren.get("renamed") == [op] and ren.get("new") == 0
+          and db.q1("SELECT filename FROM video WHERE id=?", (op,))["filename"] == "ShingekiNoKyojin-OP2.webm",
+          json.dumps({k: v for k, v in ren.items() if k != "touched"}, default=str))
+    real_match_one = matcher.match_one
+    matcher.match_one = lambda v, online=True: {"kind": "none", "source": None, "confidence": 0.0, "status": "review",
+                                                "suggestion": None}
+    try:
+        with db.tx() as c:
+            c.execute("UPDATE video SET status='matched', confidence=0.97 WHERE id=?", (op,))
+        kept = matcher.rematch_renamed([op])
+        check("weak re-match keeps the old identification", kept == 0 and
+              db.q1("SELECT status FROM video WHERE id=?", (op,))["status"] == "matched")
+        with db.tx() as c:
+            c.execute("UPDATE video SET status='review' WHERE id=?", (op,))
+        check("unidentified renamed opening is identified again", matcher.rematch_renamed([op]) == 1)
+    finally:
+        matcher.match_one = real_match_one
 
     # local server, API and single instance
     port = 8799

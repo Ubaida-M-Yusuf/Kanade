@@ -597,6 +597,21 @@ def pending_items(eng: Engine):
     folders = [f for f in eng.cfg.get("taste_folders") or [] if os.path.isdir(f)]
     taste = list_taste_files(folders)
     wanted_taste = {t[1] for t in taste}
+    # a liked file that was renamed or moved (same size and modification time): its analysis follows it
+    gone = {}
+    for key, fp in eng.db.execute("SELECT key, fp FROM feat WHERE kind='taste'").fetchall():
+        if key not in wanted_taste and fp:
+            gone.setdefault(fp, key)
+    for t in taste:
+        old = gone.pop(t[2], None) if ("taste", t[1]) not in done else None
+        if old is not None:
+            eng.db.execute("DELETE FROM feat WHERE kind='taste' AND key=?", (t[1],))     # an unfinished row
+            eng.db.execute("UPDATE feat SET key=?, name=? WHERE kind='taste' AND key=?", (t[1], t[6], old))
+            if ("taste", old) in done:
+                done[("taste", t[1])] = done.pop(("taste", old))
+            if ("taste", old) in unmeasured:
+                unmeasured.discard(("taste", old))
+                unmeasured.add(("taste", t[1]))
     # forget liked files that were removed / whose folder was removed
     for (key,) in eng.db.execute("SELECT key FROM feat WHERE kind='taste'").fetchall():
         if key not in wanted_taste:

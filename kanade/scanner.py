@@ -80,6 +80,17 @@ def _under(path: str, root: str) -> bool:
     return p == r or p.startswith(r + os.sep)
 
 
+def mark_duplicates(c, kind: str):
+    """Identical files (same fingerprint) at several present paths: the later records point at the first."""
+    c.execute("UPDATE video SET duplicate_of=NULL WHERE kind=?", (kind,))
+    # "+v2.kind": look copies up by fingerprint, never through the (unselective) kind index, which made this
+    # quadratic (minutes instead of a second on 20,000 videos)
+    c.execute("""UPDATE video SET duplicate_of=(SELECT MIN(v2.id) FROM video v2 WHERE v2.fingerprint=video.fingerprint
+                 AND v2.missing=0 AND +v2.kind=video.kind) WHERE kind=? AND missing=0 AND fingerprint IS NOT NULL
+                 AND id > (SELECT MIN(v2.id) FROM video v2 WHERE v2.fingerprint=video.fingerprint AND v2.missing=0
+                 AND +v2.kind=video.kind)""", (kind,))
+
+
 def scan(root: str, progress=None, workers: int = 8, stop_event=None, kind: str = "theme", accept=None,
          only_scope: bool = False) -> dict:
     """kind: which library the files belong to ('theme' openings / endings, 'amv' AMVs). Only records of that kind
@@ -145,6 +156,7 @@ def scan(root: str, progress=None, workers: int = 8, stop_event=None, kind: str 
     now = time.time()
     stats = {"total": count, "new": 0, "moved": 0, "changed": len(changed), "missing": 0, "restored": 0}
     touched: list[int] = []
+    renamed: list[int] = []
     with db.tx() as c:
         for path, size, mtime in new_files:
             fp = fps.get(path)
@@ -158,9 +170,12 @@ def scan(root: str, progress=None, workers: int = 8, stop_event=None, kind: str 
                              missing=0, p_prefix=:p_prefix, p_title=:p_title, p_type=:p_type, p_number=:p_number,
                              p_part=:p_part, p_version=:p_version, p_tags=:p_tags WHERE id=:id""",
                           {**vals, "id": moved_from["id"]})
-                # identical content -> the previous identification stays valid even if renamed
+                # identical content -> the previous identification stays valid; a new NAME may be a correction
+                # (see matcher.rematch_renamed)
                 stats["moved"] += 1
                 touched.append(moved_from["id"])
+                if os.path.basename(moved_from["path"]).lower() != os.path.basename(path).lower():
+                    renamed.append(moved_from["id"])
                 log.info("moved: %s -> %s", moved_from["path"], path)
                 continue
             cur = c.execute("""INSERT INTO video(path,rel_path,filename,folder,folder_year,folder_season,size,mtime,
@@ -184,16 +199,10 @@ def scan(root: str, progress=None, workers: int = 8, stop_event=None, kind: str 
             if not r["missing"]:
                 c.execute("UPDATE video SET missing=1 WHERE id=?", (vid,))
                 stats["missing"] += 1
-        # duplicates: same fingerprint at several present paths
-        c.execute("UPDATE video SET duplicate_of=NULL WHERE kind=?", (kind,))
-        # "+v2.kind": look copies up by fingerprint, never through the (unselective) kind index, which made this
-        # quadratic (minutes instead of a second on 20,000 videos)
-        c.execute("""UPDATE video SET duplicate_of=(SELECT MIN(v2.id) FROM video v2 WHERE v2.fingerprint=video.fingerprint
-                     AND v2.missing=0 AND +v2.kind=video.kind) WHERE kind=? AND missing=0 AND fingerprint IS NOT NULL
-                     AND id > (SELECT MIN(v2.id) FROM video v2 WHERE v2.fingerprint=video.fingerprint AND v2.missing=0
-                     AND +v2.kind=video.kind)""", (kind,))
+        mark_duplicates(c, kind)
     stats["touched"] = touched
+    stats["renamed"] = renamed
     stats["seconds"] = round(time.time() - t0, 1)
-    log.info("scan done: %s", {k: v for k, v in stats.items() if k != "touched"})
+    log.info("scan done: %s", {k: v for k, v in stats.items() if k not in ("touched", "renamed")})
     return stats
 
