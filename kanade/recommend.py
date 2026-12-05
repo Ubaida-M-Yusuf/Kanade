@@ -416,6 +416,7 @@ class EngineRunner:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._running_analysis = False
+        self._hold = threading.Lock()          # held while a job runs, or while pause() keeps new runs from starting
         threading.Thread(target=self._loop, name="engine", daemon=True).start()
 
     def request(self, what: str):
@@ -460,23 +461,52 @@ class EngineRunner:
             except OSError:
                 pass
 
+    def pause(self, wait_s: float = 300.0) -> bool:
+        """Let a running analysis save its batch and exit, and start no new run until resume() (used while an
+        import writes to features.db). False if the engine is still busy after wait_s (e.g. installing)."""
+        deadline = time.time() + wait_s
+        while time.time() < deadline:
+            if self._hold.acquire(timeout=1.0):
+                return True
+            if self.proc and self.proc.poll() is None:
+                flag = engine_dir() / "stop.flag"       # (again: a starting engine removes an earlier flag)
+                if not flag.exists():
+                    try:
+                        flag.write_text("pause", encoding="utf-8")
+                    except OSError:
+                        pass
+        return False
+
+    def resume(self):
+        try:
+            (engine_dir() / "stop.flag").unlink()
+        except OSError:
+            pass
+        self._hold.release()
+
     def _loop(self):
         while not self._stop.is_set():
             self._wake.wait(timeout=5)
             self._wake.clear()
             while not self._stop.is_set():
-                with self._lock:
-                    what = self._q.pop(0) if self._q else None
-                if what is None:
-                    break
-                try:
-                    if what == "setup":
-                        self._setup()
-                    elif what in ("analyze", "rank"):
-                        self._run_engine(rank_only=(what == "rank"))
-                except Exception as e:
-                    log.exception("engine %s failed", what)
-                    self.p.state, self.p.error, self.p.message = "error", str(e), f"For You: {e}"
+                with self._hold:
+                    if not self._run_next():
+                        break
+
+    def _run_next(self) -> bool:
+        with self._lock:
+            what = self._q.pop(0) if self._q else None
+        if what is None:
+            return False
+        try:
+            if what == "setup":
+                self._setup()
+            elif what in ("analyze", "rank"):
+                self._run_engine(rank_only=(what == "rank"))
+        except Exception as e:
+            log.exception("engine %s failed", what)
+            self.p.state, self.p.error, self.p.message = "error", str(e), f"For You: {e}"
+        return True
 
     # -- install
     def _pip(self, args, phase):

@@ -138,7 +138,7 @@ function toast(msg, err = false) {
   setTimeout(() => { el.style.transition = "opacity .3s"; el.style.opacity = "0"; setTimeout(() => el.remove(), 300); }, err ? 6000 : 2600);
 }
 function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
-const sourceLabel = (s) => ({ animethemes: "AnimeThemes (exact file)", "animethemes-prefix": "AnimeThemes (series)", "animethemes-fuzzy": "AnimeThemes (fuzzy title)", anilist: "AniList search", jikan: "MyAnimeList search", manual: "Manual" }[s] || s || "—");
+const sourceLabel = (s) => ({ animethemes: "AnimeThemes (exact file)", "animethemes-prefix": "AnimeThemes (series)", "animethemes-fuzzy": "AnimeThemes (fuzzy title)", anilist: "AniList search", jikan: "MyAnimeList search", manual: "Manual", shared: "Shared library file" }[s] || s || "—");
 
 /* ------------------------------------------------------------------ data */
 async function loadData(keepScroll = true) {
@@ -2506,6 +2506,102 @@ async function openEditor(ids, opts = {}) {
 }
 
 /* ------------------------------------------------------------------ settings & setup */
+/* ---------------------------------------------- Settings ▸ Backup & sharing (library / taste files) */
+const LIB_FILE = { theme: "openings", amv: "AMVs" };      // a future library (music, anime…) only needs a name here
+function packPanelHTML(pk) {
+  if (!pk) return "";
+  const libs = pk.libraries || [];
+  const lc = (t) => (/^[A-Z][a-z]/.test(t) ? t[0].toLowerCase() + t.slice(1) : t);     // "Openings…" → "openings…", "AMVs" stays
+  return `<div class="panel" id="packPanel"><h3>Backup &amp; sharing</h3>
+    <p class="desc">Save what Kanade knows to a file, to share it or to move to another PC. Importing a file only fills in the videos this PC has: they are recognised by their content (or exact file name and size), whatever their folder. Everything else in the file is skipped, nothing you corrected here is replaced, and your video files are never touched.</p>
+    <h4 class="sub-h">Library files <span class="muted2">· for sharing: nothing personal in them</span></h4>
+    <p class="desc">One file per library: which anime and theme each video is, songs and artists, AMV descriptions, and the For You analysis, so another PC doesn't have to analyse every video again. No folder paths, likes, favourites, lists or liked-folder files.</p>
+    <div class="row-actions">${libs.map((l) => `<button class="btn" data-s="pack-export" data-lib="${esc(l.key)}" ${l.videos ? "" : "disabled"}>Export ${esc(lc(l.label))} (${l.videos.toLocaleString()})…</button>`).join("")}</div>
+    <label class="check-row" style="margin-top:10px"><input type="checkbox" id="pk_an" checked> Include the For You analysis (about 9 MB per 1,000 videos; without it, under 1 MB)</label>
+    <h4 class="sub-h">My taste <span class="muted2">· personal: keep it for yourself</span></h4>
+    <p class="desc">Your likes and dislikes, favourites and corrections, and the analysis of the files in your liked folders, so a new PC doesn't learn your taste from scratch. On the new PC, add your liked folders first, then import it.</p>
+    <div class="row-actions"><button class="btn" data-s="pack-export" data-lib="taste">Export my taste…</button></div>
+    <h4 class="sub-h">Import</h4>
+    <div class="row-actions"><button class="btn primary" data-s="pack-import">${icon("folder")}Import a file…</button></div>
+    <div id="pk_result" style="margin-top:10px"></div></div>`;
+}
+function packResult(html, bad = false) {
+  const el = document.getElementById("pk_result");
+  if (el) el.innerHTML = `<div class="status-line"><span class="dotc ${bad ? "bad" : ""}"></span><span>${html}</span></div>`;
+}
+function packButtons(disabled) {
+  document.querySelectorAll("#packPanel [data-s]").forEach((b) => { b.disabled = disabled; });
+}
+async function packExport(lib, pk) {
+  const day = new Date().toISOString().slice(0, 10);
+  const taste = lib === "taste";
+  const name = taste ? `Kanade my taste ${day}.kanadepack` : `Kanade ${LIB_FILE[lib] || lib} library ${day}.kanadepack`;
+  let path = "";
+  if (pk && pk.dialogs) {
+    const r = await api.post("/api/pick-folder", { kind: "save-pack", name });
+    if (!r.path) return;
+    path = r.path;
+  }
+  packButtons(true);
+  packResult(taste ? "Saving your taste…" : "Saving the library file…");
+  try {
+    const body = taste ? { pack: "taste", path, name }
+                       : { pack: "library", library: lib, analysis: document.getElementById("pk_an").checked, path, name };
+    const r = await api.post("/api/pack/export", body);
+    const what = taste
+      ? `${r.likes.toLocaleString()} likes, ${r.dislikes.toLocaleString()} dislikes, ${r.favourites.toLocaleString()} favourites, ${r.corrections.toLocaleString()} corrections, ${r.analysed.toLocaleString()} analysed files`
+      : `${r.videos.toLocaleString()} videos, ${r.identified.toLocaleString()} identified${r.analysed ? `, ${r.analysed.toLocaleString()} with analysis` : ""}`;
+    packResult(`Saved ${what} · ${fmtBytes(r.bytes)}<br><span class="muted2">${esc(r.path)}</span>`);
+    toast("File saved");
+  } catch (err) { packResult(esc(err.message), true); }
+  finally { packButtons(false); }
+}
+async function packImport(pk) {
+  let path = "";
+  if (pk && pk.dialogs) {
+    const r = await api.post("/api/pick-folder", { kind: "open-pack" });
+    if (!r.path) return;
+    path = r.path;
+  } else {
+    path = (prompt("Full path of the Kanade file to import (.kanadepack):") || "").trim().replace(/^"|"$/g, "");
+    if (!path) return;
+  }
+  packButtons(true);
+  packResult("Checking the file…");
+  try {
+    const i = await api.post("/api/pack/inspect", { path });
+    const made = i.created_at ? new Date(i.created_at * 1000).toLocaleDateString() : "";
+    const lines = [];
+    if (i.pack === "taste") {
+      const c = i.counts || {};
+      lines.push(`Taste file${made ? ` (saved ${made})` : ""}: ${(c.likes || 0).toLocaleString()} likes, ${(c.dislikes || 0).toLocaleString()} dislikes, ${(c.favourites || 0).toLocaleString()} favourites, ${(c.corrections || 0).toLocaleString()} corrections.`);
+      lines.push(`${i.found.toLocaleString()} of its ${i.videos.toLocaleString()} videos are on this PC.`);
+      if (i.liked) lines.push(`${i.liked_found.toLocaleString()} of its ${i.liked.toLocaleString()} liked-folder files were found in your liked folders${i.liked_found < i.liked ? " (add your liked folders under For You first to use the rest)" : ""}.`);
+    } else {
+      lines.push(`${(i.labels || []).join(", ") || "Library"} file${made ? ` (saved ${made})` : ""}.`);
+      lines.push(`${i.found.toLocaleString()} of its ${i.videos.toLocaleString()} videos are on this PC; the rest are skipped.`);
+    }
+    if (i.analysis) lines.push(i.analysis_usable ? `It includes the For You analysis of ${i.analysis.toLocaleString()} files (For You pauses while it is copied).` : "Its For You analysis was made with other AI models and will be skipped.");
+    if (i.unknown_libraries && i.unknown_libraries.length) lines.push("Parts of it are for a library this version of Kanade doesn't have; they are skipped.");
+    if (!i.found && !i.liked_found) { packResult(`${esc(lines.join(" "))}<br>Nothing in it matches the videos on this PC, so there is nothing to import.`, true); return; }
+    if (!confirm(`${lines.join("\n")}\n\nImport it? It only adds what this PC doesn't have yet.`)) { packResult("Import cancelled."); return; }
+    packResult("Importing…");
+    const r = await api.post("/api/pack/import", { path });
+    const parts = [`${r.found.toLocaleString()} videos found`];
+    if (r.identified) parts.push(`${r.identified.toLocaleString()} identified`);
+    if (r.described) parts.push(`${r.described.toLocaleString()} AMV descriptions added`);
+    if (r.likes) parts.push(`${r.likes.toLocaleString()} likes / dislikes`);
+    if (r.favourites) parts.push(`${r.favourites.toLocaleString()} favourites`);
+    if (r.corrections) parts.push(`${r.corrections.toLocaleString()} corrections`);
+    if (r.analysis) parts.push(`analysis of ${r.analysis.toLocaleString()} files`);
+    if (r.skipped) parts.push(`${r.skipped.toLocaleString()} not on this PC (skipped)`);
+    if (r.bad) parts.push(`${r.bad.toLocaleString()} damaged entries skipped`);
+    packResult(`Imported: ${parts.join(" · ")}.${r.analysis_note ? `<br><span class="muted2">Analysis: ${esc(r.analysis_note)}.</span>` : ""}`);
+    toast("Import finished");
+  } catch (err) { packResult(esc(err.message), true); }
+  finally { packButtons(false); }
+}
+
 async function renderSettings() {
   setHead("Settings", "Library folder, playback, metadata sources and maintenance");
   const page = $("#page");
@@ -2514,6 +2610,7 @@ async function renderSettings() {
   const st = b.settings, c = b.counts, tools = b.tools;
   const ol = await api.get("/api/ollama").catch(() => ({ available: false, models: [] }));
   const ei = await api.get("/api/engine/info").catch(() => null);
+  const pk = await api.get("/api/pack/libraries").catch(() => null);
   const cat = b.catalog;
   if (S.view !== "settings") return;
   const ta = b.taste_amv || {}, sm = ta.rank_summary || {};
@@ -2604,6 +2701,7 @@ async function renderSettings() {
       <div class="field third"><label>Check for new files every (min, 0 = off)</label><input id="s_rescan" type="number" min="0" max="1440" step="5" value="${esc(st.auto_rescan_minutes)}"></div>
     </div>
     <div class="row-actions" style="margin-top:16px"><button class="btn" data-s="anilist">Fill missing titles from AniList</button><button class="btn" data-s="mal">Fetch official MAL titles &amp; artists (Jikan)</button></div></div>
+  ${packPanelHTML(pk)}
   <div class="panel"><h3>Data</h3><p class="desc">Database, thumbnails, covers, API cache and logs live in <code>${esc(b.data_dir)}</code>.</p>
     <div class="row-actions"><button class="btn" data-s="open-data">${icon("folder")}Open data folder</button></div></div>
   <div class="row-actions" style="max-width:920px;justify-content:flex-end"><button class="btn primary" data-s="save">${icon("check")}Save settings</button></div>`;
@@ -2641,6 +2739,8 @@ async function renderSettings() {
       if (a === "anilist") { await api.post("/api/fill-anilist"); toast("AniList fill started"); }
       if (a === "mal") { await api.post("/api/enrich-mal"); toast("MyAnimeList enrichment started"); }
       if (a === "open-data") await api.post("/api/open-data-dir");
+      if (a === "pack-export") await packExport(btn.dataset.lib, pk);
+      if (a === "pack-import") await packImport(pk);
       if (a === "t-browse") {                      // a picked folder is added right away (pick again to add more)
         const r = await api.post("/api/pick-folder", { kind: "folder" });
         if (r.path) {

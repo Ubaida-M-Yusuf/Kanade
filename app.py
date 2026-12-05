@@ -85,10 +85,16 @@ def show_window(url: str, debug: bool = False, pick_hook=True):
     window = webview.create_window(APP_NAME, url, width=1480, height=920, min_size=(980, 620),
                                    background_color="#0b0d13", text_select=False)
     if pick_hook:
-        def pick(kind="folder"):
+        def pick(kind="folder", name=""):
+            packs = ("Kanade files (*.kanadepack)", "All files (*.*)")
             if kind == "file":
                 types = ("Programs (*.exe)", "All files (*.*)") if sys.platform == "win32" else ("All files (*)",)
                 res = window.create_file_dialog(webview.OPEN_DIALOG, allow_multiple=False, file_types=types)
+            elif kind == "open-pack":
+                res = window.create_file_dialog(webview.OPEN_DIALOG, allow_multiple=False, file_types=packs)
+            elif kind == "save-pack":
+                res = window.create_file_dialog(webview.SAVE_DIALOG, save_filename=name or "Kanade.kanadepack",
+                                                file_types=packs)
             else:
                 res = window.create_file_dialog(webview.FOLDER_DIALOG)
             if not res:

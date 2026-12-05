@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import APP_NAME, __version__, activity, amv, catalog, content, db, library, mallist, media, recommend, search
+from . import APP_NAME, __version__, activity, amv, catalog, content, db, library, mallist, media, packs, recommend, search
 from .config import data_dir, resource_dir, settings
 from .jobs import manager
 from .net import HostDown
@@ -121,6 +121,8 @@ def api_get(path: str, qs: dict):
                 "taste_amv": recommend.engine_status("amv")}
     if path == "/api/videos":
         return RawJSON(videos_payload())
+    if path == "/api/pack/libraries":
+        return {"libraries": packs.library_counts(), "dialogs": pick_folder_hook is not None}
     if path == "/api/foryou":
         kind = "amv" if g("kind") == "amv" else "theme"
         return {**recommend.recommendations(kind), "status": recommend.engine_status(kind),
@@ -334,10 +336,12 @@ def api_post(path: str, body: dict):
         if (settings().get("archive_root") != before and settings().get("archive_root")) or amv_after != amv_before:
             jm.submit("scan")
         return {"ok": True, "settings": settings().as_dict(), "tools": media.tools_status()}
+    if path.startswith("/api/pack/"):
+        return _pack_post(path, body)
     if path == "/api/pick-folder":
         if pick_folder_hook is None:
             raise ApiError("folder picker only available in the desktop window")
-        return {"path": pick_folder_hook(body.get("kind", "folder"))}
+        return {"path": pick_folder_hook(body.get("kind", "folder"), str(body.get("name") or "")[:120])}
     if path == "/api/open-url":
         url = str(body.get("url") or "")
         host = urlparse(url).hostname or ""
@@ -351,6 +355,48 @@ def api_post(path: str, body: dict):
         osutil.open_path(str(data_dir()))
         return {"ok": True}
     raise ApiError("unknown endpoint", 404)
+
+
+_pack_lock = threading.Lock()
+
+
+def _downloads() -> Path:
+    d = Path.home() / "Downloads"
+    return d if d.is_dir() else Path.home()
+
+
+def _pack_post(path: str, body: dict):
+    """Settings > Backup & sharing: export / check / import library and taste files."""
+    jm = manager()
+    if not _pack_lock.acquire(blocking=False):
+        raise ApiError("Another export or import is still running.")
+    try:
+        try:
+            if path == "/api/pack/export":
+                what = str(body.get("pack") or "")
+                dest = str(body.get("path") or "").strip()
+                if not dest:                 # in a browser (no save dialog): the Downloads folder
+                    dest = str(_downloads() / str(body.get("name") or "Kanade.kanadepack"))
+                if what == "taste":
+                    return packs.export_taste(dest)
+                return packs.export_library(str(body.get("library") or ""), dest, bool(body.get("analysis", True)))
+            if path == "/api/pack/inspect":
+                return packs.inspect(str(body.get("path") or ""))
+            if path == "/api/pack/import":
+                res = packs.import_pack(str(body.get("path") or ""), engine=jm.engine)
+                db.bump("fav")
+                db.bump_library_version()
+                if res["identified"] or res["corrections"]:
+                    jm.submit("rematch", ids=[])          # cover art for newly added series
+                jm.request_recs("analyze")               # learn from it; analyse what the file didn't have
+                return res
+        except packs.PackError as e:
+            raise ApiError(str(e))
+        except OSError as e:
+            raise ApiError(f"Couldn't use the file: {e.strerror or e}")
+        raise ApiError("unknown endpoint", 404)
+    finally:
+        _pack_lock.release()
 
 
 # ------------------------------------------------------------------ handler

@@ -126,6 +126,8 @@ def main():
     finally:
         matcher.match_one = real_match_one
 
+    pack_checks(op)
+
     # local server, API and single instance
     port = 8799
     env = dict(os.environ, KANADE_HOME=str(TMP / "home2"))
@@ -147,7 +149,7 @@ def main():
             req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers={"X-Kanade-Token": tok.group(1)})
             return json.loads(urllib.request.urlopen(req, timeout=20).read())
         for path in ("/api/bootstrap", "/api/status", "/api/engine/info", "/api/videos", "/api/foryou", "/api/foryou?kind=amv",
-                     "/api/foryou/history?kind=amv"):
+                     "/api/foryou/history?kind=amv", "/api/pack/libraries"):
             try:
                 get(path)
                 check("GET " + path, True)
@@ -180,6 +182,43 @@ def main():
     print()
     print("ALL PASSED" if not failures else "FAILED: " + ", ".join(failures), flush=True)
     sys.exit(1 if failures else 0)
+
+
+def pack_checks(op):
+    """Settings > Backup & sharing: a library file and a taste file restore what was lost; bad files are refused."""
+    from kanade import db, matcher, packs
+    with db.tx() as c:
+        aid = matcher.upsert_anime(c, {"at_id": 1, "mal_id": 16498, "title_romaji": "Shingeki no Kyojin"}, "animethemes")
+        tid = matcher.get_or_create_theme(c, aid, "OP", 2, "", 1, "Jiyuu no Tsubasa", "Linked Horizon")
+        c.execute("UPDATE video SET anime_id=?, theme_id=?, status='matched', match_source='animethemes', confidence=1 "
+                  "WHERE id=?", (aid, tid, op))
+        c.execute("INSERT OR REPLACE INTO rating(video_id, value, at) VALUES(?, 1, 5)", (op,))
+    lib_file, taste_file = TMP / "openings.kanadepack", TMP / "taste.kanadepack"
+    ex = packs.export_library("theme", str(lib_file))
+    packs.export_taste(str(taste_file))
+    check("library file exported", lib_file.is_file() and ex["identified"] == 1, json.dumps(ex, default=str)[:200])
+    raw = lib_file.read_bytes()
+    check("library file has no folder paths", str(ARCHIVE).encode() not in raw and str(TMP).encode() not in raw)
+    with db.tx() as c:                       # another PC: the same file, not identified, no likes
+        c.execute("UPDATE video SET anime_id=NULL, theme_id=NULL, status='review', match_source=NULL WHERE id=?", (op,))
+        c.execute("DELETE FROM rating")
+    r1 = packs.import_pack(str(lib_file))
+    v = db.q1("SELECT title, song_title, status FROM v_video WHERE id=?", (op,))
+    check("library file identifies the video", r1["identified"] == 1 and v["status"] == "matched"
+          and v["title"] == "Shingeki no Kyojin" and v["song_title"] == "Jiyuu no Tsubasa", json.dumps(r1))
+    r2 = packs.import_pack(str(taste_file))
+    check("taste file restores likes", r2["likes"] == 1 and db.q1("SELECT value FROM rating WHERE video_id=?", (op,))["value"] == 1,
+          json.dumps(r2))
+    again = packs.import_pack(str(lib_file))
+    check("importing again changes nothing", again["identified"] == 0 and db.q1("SELECT COUNT(*) n FROM anime")["n"] == 1,
+          json.dumps(again))
+    bad = TMP / "bad.kanadepack"
+    bad.write_bytes(b"not a database" * 100)
+    try:
+        packs.import_pack(str(bad))
+        check("a damaged file is refused", False)
+    except packs.PackError:
+        check("a damaged file is refused", True)
 
 
 def engine_checks():

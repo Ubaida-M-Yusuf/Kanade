@@ -342,6 +342,25 @@ Everything lives in **`%LOCALAPPDATA%\Kanade\`** on Windows, **`~/.local/share/K
 | `features.db` | For You: audio / visual embeddings, editing measurements of AMVs, rankings, taste groups |
 | `engine\` | For You analysis engine: its own Python environment and the AI models (~8 GB) |
 
+### Backup & sharing
+
+*Settings ▸ Backup & sharing* saves what Kanade knows to a single file (`.kanadepack`, an SQLite file) and reads
+such files back:
+
+| File | What's in it | Who it's for |
+|---|---|---|
+| **Library file** (one per library: openings & endings, AMVs) | which anime and theme each video is, song and artists, the series' titles, genres and content notes, AMV descriptions, and (optional, ~9 MB per 1,000 videos) the For You analysis of every video | anyone with some of the same videos. No folder paths, likes, favourites, MyAnimeList list or liked-folder files |
+| **My taste** | your likes / dislikes, favourites and corrections, and the analysis of the files in your liked folders | you, on another PC (it holds your liked files' names) |
+
+Importing only fills in what this PC doesn't have, and only for videos it has: each entry is matched by the
+file's content (the scanner's fingerprint), else by its exact file name and size, wherever the file lives. Entries
+for other videos are skipped and counted; videos added later are identified and analysed as usual. Nothing you
+corrected here is replaced, and a video already identified here keeps its identification (except that a person's
+manual correction in a shared file replaces an automatic, not-exact guess). Before importing, Kanade shows how much
+of the file matches this PC. Damaged files, files from a newer Kanade and analysis made with other AI models are
+refused or skipped with a message, never half-applied. For You pauses while analysis is copied in, then carries on
+with whatever the file didn't cover. On a new PC, add your liked folders first, then import your taste file.
+
 Set the environment variable `KANADE_HOME` to use a different data folder. Delete `thumbs\` to regenerate
 thumbnails, or `library.db` to rebuild the library from scratch (this loses favourites and corrections).
 
@@ -404,6 +423,7 @@ kanade/activity.py    steps background work aside while a video plays
 kanade/recommend.py   For You engine install, supervision and results
 kanade/tastematch.py  matches liked-folder files to library videos by name
 kanade/amv.py         AMV library: name detection, amvnews listing, anime linking, scanning
+kanade/packs.py       Settings ▸ Backup & sharing: library and taste files (export, check, import)
 kanade/analyzer/      For You analysis engine and taste model (runs in its own Python environment)
 kanade/server.py      local HTTP API (127.0.0.1 only, per-session token)
 kanade/ui/            HTML / CSS / JS front end
@@ -417,7 +437,8 @@ Kanade runs entirely on your computer. The UI talks to a local server bound to `
 token. Network requests go only to public metadata services (AnimeThemes, AniList, Jikan / MyAnimeList, Kitsu,
 cover-art hosts), the Python package index and Hugging Face (one-time For You engine install), and a local
 Ollama server if you enable it. Requests contain anime titles, IDs or video file names (to identify them), never
-folder paths, ratings or anything about your taste. Your library database, thumbnails, ratings and analysis results stay in your data folder.
+folder paths, ratings or anything about your taste. Kanade never uploads anything; library and taste files
+(*Settings ▸ Backup & sharing*) are written only where you save them. Your library database, thumbnails, ratings and analysis results stay in your data folder.
 
 ## Credits
 

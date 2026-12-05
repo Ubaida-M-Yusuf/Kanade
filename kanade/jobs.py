@@ -423,9 +423,9 @@ class JobManager:
 
     def _job_sync_catalog(self):
         self._ensure_catalog(force=True)
-        # re-match anything that was not an exact AnimeThemes match
+        # re-match anything that was not an exact AnimeThemes match (or taken from a shared library file)
         with db.tx() as c:
-            c.execute("""UPDATE video SET status='pending' WHERE missing=0 AND COALESCE(match_source,'')<>'animethemes'
+            c.execute("""UPDATE video SET status='pending' WHERE missing=0 AND COALESCE(match_source,'') NOT IN ('animethemes','shared')
                          AND id NOT IN (SELECT video_id FROM user_override WHERE anime_id IS NOT NULL)""")
         self._match(None)
         self._covers()
