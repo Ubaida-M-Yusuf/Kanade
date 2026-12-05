@@ -33,7 +33,7 @@ const api = {
 
 /* ------------------------------------------------------------------ state */
 function newFilters(genreMode = "any") {
-  return { type: "", year: "", series: "", num: "", fav: false, artist: "", genres: new Set(), genreMode,
+  return { type: "", year: "", series: "", num: "", fav: false, artist: "", song: "", songLabel: "", genres: new Set(), genreMode,
            formats: new Set(), seasons: new Set(), quality: new Set(), lyrics: false, original: false, mylist: new Set(),
            content: { sug: "", exp: "", dark: "", nsfw: "" },
            cats: new Set(), sections: new Set(), contests: new Set(), stars: new Set() };   // AMV library
@@ -406,9 +406,71 @@ document.addEventListener("click", (e) => {
   if (pendingClick) { clearTimeout(pendingClick.timer); pendingClick = null; }
   showArtist(a.dataset.artist);
 }, true);
+
+/** The songs a video uses. amvnews lists every song of an AMV in one line ("A - X, B - Y"), stored as artist "A"
+ *  and song "X, B - Y": rebuilt and split here. An opening has one song. -> [{artist, song}] */
+function songTracks(artists, song, amv) {
+  if (!song) return [];
+  if (!amv) return [{ artist: artists || "", song }];
+  const full = artists ? `${artists} - ${song}` : song;
+  return full.split(/,\s*(?=[^,]*?\s(?:-{1,3}|[–—])\s)/).map((t) => {
+    const m = t.match(/^(.+?)\s+(?:-{1,3}|[–—])\s+(.+)$/);
+    return m ? { artist: m[1].trim(), song: m[2].trim() } : { artist: "", song: t.trim() };
+  }).filter((t) => t.song);
+}
+/** Same song whatever the spelling: "Guilty Future (TV size)", "guilty future" -> "guilty future". */
+function songKeyOf(s) {
+  const raw = String(s || "").normalize("NFKC").toLowerCase();
+  const k = raw.replace(/\([^)]*\)|\[[^\]]*\]|[「」『』"“”]/g, " ").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  return k || raw.replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+function songKeys(v) {
+  if (!v._songKeys) v._songKeys = new Set(songTracks(v.artists, v.song, v.kind === "amv").map((t) => songKeyOf(t.song)).filter(Boolean));
+  return v._songKeys;
+}
+function songLink(song, cls = "alink") {
+  return `<a href="#" class="${cls}" data-song="${esc(songKeyOf(song))}" data-songlabel="${esc(song)}" title="Show every ${isAmv() ? "AMV" : "video"} with this song">${esc(song)}</a>`;
+}
+/** "Song – Artist" for every song a video uses, both clickable. */
+function songLinks(artists, song, amv, sCls = "alink", aCls = "alink") {
+  return songTracks(artists, song, amv).map((t) => `${songLink(t.song, sCls)}${t.artist ? ` <span class="artist">– ${artistLinks(t.artist, aCls)}</span>` : ""}`).join(", ");
+}
+/** Show every video with one song (same title, any spelling / version), in the library being shown. */
+function showSong(key, label) {
+  S.filters.song = key; S.filters.songLabel = label;
+  if (!isGridView() || S.view === "anime" || S.view === "series" || S.view === "foryou") setView("all");
+  else render(false);
+  toast(`${isAmv() ? "AMVs" : "Videos"} with “${label}”`);
+}
+document.addEventListener("click", (e) => {
+  const a = e.target.closest("[data-song]");
+  if (!a) return;
+  e.preventDefault(); e.stopPropagation();
+  if (pendingClick) { clearTimeout(pendingClick.timer); pendingClick = null; }
+  showSong(a.dataset.song, a.dataset.songlabel);
+}, true);
+/** With a song filter on: how many videos in the OTHER library use that song (an opening's song in AMVs...). */
+function songElsewhereHTML() {
+  const key = S.filters.song; if (!key) return "";
+  const other = isAmv() ? "theme" : "amv", o = modeSlot(other);
+  const n = (o.videos || []).reduce((c, v) => c + (songKeys(v).has(key) ? 1 : 0), 0);
+  if (!n) return "";
+  const what = other === "amv" ? `AMV${n === 1 ? " uses" : "s use"}` : `opening${n === 1 ? " / ending uses" : "s / endings use"}`;
+  return `<button class="hlink inline" data-songx="1">${n.toLocaleString()} ${what} this song in the ${other === "amv" ? "AMV" : "openings"} library · Show</button>`;
+}
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("[data-songx]")) return;
+  const { song, songLabel } = S.filters;
+  setMode(isAmv() ? "theme" : "amv");
+  S.filters = newFilters(); S.filters.song = song; S.filters.songLabel = songLabel;
+  S.q = ""; S.searchIds = null; S.searchRank = null;
+  syncFilterControls();
+  if (S.view !== "all") setView("all"); else render(false);
+});
 function activeFilterList() {
   const f = S.filters, out = [];
   if (f.artist) out.push({ g: "artist", k: f.artist, label: "Artist: " + f.artist });
+  if (f.song) out.push({ g: "song", k: f.song, label: "Song: " + (f.songLabel || f.song) });
   for (const k of f.cats) out.push({ g: "cat", k, label: k });
   for (const k of f.sections) out.push({ g: "section", k, label: SECTION_LABEL[k] || k });
   for (const k of f.contests) out.push({ g: "contest", k, label: k });
@@ -432,6 +494,7 @@ function activeFilterList() {
 function removeFilter(g, k) {
   const f = S.filters;
   if (g === "artist") f.artist = "";
+  else if (g === "song") { f.song = ""; f.songLabel = ""; }
   else if (g === "format") f.formats.delete(k);
   else if (g === "season") f.seasons.delete(k);
   else if (g === "genre") f.genres.delete(k);
@@ -459,7 +522,7 @@ function toggleFilter(g, k, on) {
 
 function anyFilterActive() {
   const f = S.filters;
-  return panelFilterCount() > 0 || !!(S.q || f.type || f.year || f.series || f.num || f.fav || f.artist);
+  return panelFilterCount() > 0 || !!(S.q || f.type || f.year || f.series || f.num || f.fav || f.artist || f.song);
 }
 
 function updateGenreButton() {
@@ -742,6 +805,7 @@ function applyFilters(items) {
   if (aset) out = out.filter((x) => hasAnime(x, aset));
   out = videoFacetFilter(out);
   if (f.fav) out = out.filter((x) => x.fav);
+  if (f.song) out = out.filter((x) => songKeys(x).has(f.song));
   if (f.artist) {
     const want = f.artist.toLowerCase();
     out = out.filter((x) => x.artists && splitArtists(x.artists).some((a) => a.toLowerCase() === want));
@@ -915,7 +979,7 @@ function cardHTML(v, idx) {
         <button class="act${rs.disliked ? " on" : ""}" data-rate="-1" title="${rs.disliked ? "Remove dislike (show it in For You again)" : "Dislike: hide from For You and learn to avoid songs like this (D)"}">${icon("down")}</button>
         <button class="act fav${v.fav ? " on" : ""}" data-fav="${v.id}" title="Favorite (F)">${icon("heart")}</button></span>`;
   const amv = v.kind === "amv";
-  const song = v.song ? `${esc(v.song)}${v.artists ? ` <span class="artist">– ${artistLinks(v.artists, "alink quiet")}</span>` : ""}` : `<span class="artist">${v.status === "review" ? "Unidentified" : "Unknown song"}</span>`;
+  const song = v.song ? songLinks(v.artists, v.song, amv, "alink quiet", "alink quiet") : `<span class="artist">${v.status === "review" ? "Unidentified" : "Unknown song"}</span>`;
   // content flags: the series, or for an AMV any anime it uses
   const ans = amv ? v._aids.map((i) => S.animeById.get(i)).filter(Boolean) : [S.animeById.get(v.anime_id)].filter(Boolean);
   const anyA = (col) => ans.reduce((m, a) => Math.max(m, a[col] || 0), 0);
@@ -1154,7 +1218,7 @@ document.addEventListener("click", (e) => {
 
 function renderVideoGrid() {
   const flatItems = sortItems(applyFilters(baseItems()));
-  const hidden = hiddenMatchesHTML(flatItems);
+  const hidden = [hiddenMatchesHTML(flatItems), songElsewhereHTML()].filter(Boolean).join(" · ");
   const items = stackItems(flatItems);
   const stacked = items.length !== flatItems.length;
   const parts = [stacked ? `${items.length.toLocaleString()} song${items.length === 1 ? "" : "s"} <span class="muted2">(${flatItems.length.toLocaleString()} videos)</span>`
@@ -1628,7 +1692,8 @@ function amvDetailsHTML(v) {
         ${v.amv_community != null ? `<span class="pill" title="amvnews community rating (out of 5)">★ ${Number(v.amv_community).toFixed(2)}</span>` : ""}</div>
       <div class="d-title">${esc(v.title)}</div>
       ${v.amv_editor ? `<div class="d-alt">by <a href="#" class="alink" data-amveditor="${esc(v.amv_editor)}" title="More AMVs by this editor">${esc(v.amv_editor)}</a></div>` : ""}
-      <div class="d-song"><div class="s">${esc(v.song_title || "Unknown song")}</div><div class="a">${artistLinks(v.artists) || "Unknown artist"}</div></div>
+      <div class="d-song">${v.song_title ? songTracks(v.artists, v.song_title, true).map((t) => `<div class="s">${songLink(t.song)}</div><div class="a">${artistLinks(t.artist) || "Unknown artist"}</div>`).join("")
+                                             : `<div class="s">Unknown song</div><div class="a">${artistLinks(v.artists) || "Unknown artist"}</div>`}</div>
       <div class="d-actions">
         <button class="btn primary" data-act="play">${icon("play")}Play in VLC</button>
         <button class="btn" data-act="fav">${icon("heart")}${v.fav ? "Unfavorite" : "Favorite"}</button>
@@ -1687,7 +1752,7 @@ function detailsHTML(v) {
       <div class="d-title" data-act="series" title="Open series">${esc(v.title)}</div>
       ${v.title_english && v.title_english !== v.title ? `<div class="d-alt">${esc(v.title_english)}</div>` : ""}
       ${v.title_japanese ? `<div class="d-jp">${esc(v.title_japanese)}</div>` : ""}
-      <div class="d-song"><div class="s">${esc(v.song_title || "Unknown song")}</div><div class="a">${artistLinks(v.artists) || "Unknown artist"}</div></div>
+      <div class="d-song"><div class="s">${v.song_title ? songLink(v.song_title) : "Unknown song"}</div><div class="a">${artistLinks(v.artists) || "Unknown artist"}</div></div>
       <div class="d-actions">
         <button class="btn primary" data-act="play">${icon("play")}Play in VLC</button>
         ${v.anime_id ? `<button class="btn" data-act="series" title="All openings and endings of this series, its seasons and related series">${icon("series")}Open series</button>` : ""}
