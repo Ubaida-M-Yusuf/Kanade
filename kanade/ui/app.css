@@ -849,3 +849,4 @@ body.amv-mode .modesw button.on { background: linear-gradient(135deg, rgba(244,1
 .gpill.anime:hover { background: rgba(244,114,182,.25); color: #fff; }
 .gpill.plain { cursor: default; border-color: var(--line-2); background: transparent; color: var(--text-2); font-weight: 500; }
 #s_amvkw { width: 100%; resize: vertical; font: inherit; font-size: 13px; color: var(--text); background: var(--surface); border: 1px solid var(--line-2); border-radius: 10px; padding: 8px 10px; }
+#empty .hidm { margin-top: 14px; font-size: 13px; }

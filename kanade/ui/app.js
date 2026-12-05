@@ -1126,8 +1126,35 @@ function emptyHTML() {
   return `<div><div class="big">∅</div><h3>No matches</h3><div>Try a different search or clear the filters.</div></div>`;
 }
 
+/** Search results this page doesn't show: in the other library (openings <-> AMVs), or hidden by the page
+ *  (For You, Favorites...) or the filters. Search only looks inside what is shown, so say where the rest are. */
+function hiddenMatchesHTML(shown) {
+  if (!S.q || !S.searchIds) return "";
+  const other = isAmv() ? "theme" : "amv", o = modeSlot(other), ids = new Set(shown.map((v) => v.id));
+  let elsewhere = 0, here = 0;
+  for (const id of S.searchIds) {
+    if (o.byId && o.byId.has(id)) elsewhere++;
+    else if (S.byId.has(id) && !ids.has(id)) here++;
+  }
+  const out = [], s = (n) => (n === 1 ? "" : "s"), es = (n) => (n === 1 ? "es" : "");
+  if (here) out.push(`<button class="hlink inline" data-hidm="here">${here.toLocaleString()} more ${isAmv() ? "AMV" : "video"}${s(here)} match${es(here)} on other pages or behind the filters · Show all</button>`);
+  if (elsewhere) out.push(`<button class="hlink inline" data-hidm="other">${elsewhere.toLocaleString()} ${other === "amv" ? "AMV" + s(elsewhere) : elsewhere === 1 ? "opening / ending" : "openings / endings"} match${es(elsewhere)} in the ${other === "amv" ? "AMV" : "openings"} library · Show</button>`);
+  return out.join(" · ");
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-hidm]"); if (!b) return;
+  const q = S.q;
+  if (b.dataset.hidm === "other") setMode(isAmv() ? "theme" : "amv");
+  S.filters = newFilters();
+  syncFilterControls();
+  $("#q").value = q;
+  if (S.view !== "all") setView("all");
+  runSearch();
+});
+
 function renderVideoGrid() {
   const flatItems = sortItems(applyFilters(baseItems()));
+  const hidden = hiddenMatchesHTML(flatItems);
   const items = stackItems(flatItems);
   const stacked = items.length !== flatItems.length;
   const parts = [stacked ? `${items.length.toLocaleString()} song${items.length === 1 ? "" : "s"} <span class="muted2">(${flatItems.length.toLocaleString()} videos)</span>`
@@ -1154,9 +1181,10 @@ function renderVideoGrid() {
         <button class="hlink inline" data-fyhist="">Back to latest</button>`);
     }
     if (S.pendingRec) parts.push(`<button class="hlink inline" data-fyapply="1">${icon("spark")}New picks from your likes · Show</button>`);
+    if (hidden) parts.push(hidden);
     setHead(VIEWS[S.view].title, parts.join(" · "));
   }
-  if (S.view !== "foryou") setHead(VIEWS[S.view].title, parts.join(" "));
+  if (S.view !== "foryou") setHead(VIEWS[S.view].title, parts.join(" ") + (hidden ? " · " + hidden : ""));
   let groups;
   if (S.view === "year") {
     const byF = new Map();
@@ -1246,7 +1274,7 @@ function renderVideoGrid() {
     $("#rematchReview").onclick = async () => { await api.post("/api/rematch", { ids: items.map((v) => v.id) }); toast("Matching queued"); };
   }
   buildRows(groups, "cards");
-  showEmpty(items.length, emptyHTML());
+  showEmpty(items.length, hidden ? emptyHTML().replace(/<\/div>\s*$/, `<div class="hidm">${hidden}</div></div>`) : emptyHTML());
 }
 $("#viewSub").addEventListener("click", (e) => {
   if (e.target.closest("[data-fyapply]")) { S.recHistAt = null; applyPendingRecs(); }
