@@ -3332,9 +3332,17 @@ S.userSort = (() => { try { return localStorage.getItem("kanade.sort") || ""; } 
 const BASE_SORTS = ["title", "year_desc", "year_asc", "added", "number"], AMV_SORTS = ["title", "year_desc", "year_asc", "added", "community", "length"];
 const defaultSort = () => (S.view === "foryou" ? tabSort(S.fyTab) || "match" : "title");
 const sortAvailable = (s) => (isAmv() ? AMV_SORTS : BASE_SORTS).includes(s) || (S.view === "foryou" && (s === "match" || s === tabSort(S.fyTab)));
+// the Liked / Hidden tabs keep their own sort: they open by date unless a different sort was picked on that tab
+// (a sort picked elsewhere, e.g. Best match, used to carry over, so Liked looked unsorted and changed with the mode)
+S.tabSorts = Object.fromEntries(Object.keys(TAB_SORT).map((t) => {
+  try { return [t, localStorage.getItem("kanade.sort." + t) || ""]; } catch (e) { return [t, ""]; }
+}));
+const ownSortTab = () => (S.view === "foryou" && TAB_SORT[S.fyTab] ? S.fyTab : null);
 /** Sort by the user's last choice where this page has it, else this page's default (a search keeps Relevance). */
 function applyUserSort() {
   if (S.q && S.sort === "relevance") return setSort("relevance");
+  const tab = ownSortTab();
+  if (tab) return setSort(S.tabSorts[tab] && sortAvailable(S.tabSorts[tab]) ? S.tabSorts[tab] : tabSort(tab));
   setSort(S.userSort && sortAvailable(S.userSort) ? S.userSort : defaultSort());
 }
 
@@ -3423,7 +3431,10 @@ $("#stackBtn").addEventListener("click", () => {
 $("#favOnly").addEventListener("click", () => { S.filters.fav = !S.filters.fav; $("#favOnly").classList.toggle("on", S.filters.fav); render(false); });
 $("#sortSel").addEventListener("change", (e) => {
   S.sort = e.target.value;
-  if (S.sort !== "relevance") { S.userSort = S.sort; savePref("kanade.sort", S.sort); }   // remembered everywhere
+  const tab = ownSortTab();
+  if (S.sort === "relevance") { /* a search's own order, not a choice to remember */ }
+  else if (tab) { S.tabSorts[tab] = S.sort; savePref("kanade.sort." + tab, S.sort); }    // only for that tab
+  else { S.userSort = S.sort; savePref("kanade.sort", S.sort); }                         // remembered everywhere
   render(false);
 });
 function setCardSize(step) {
